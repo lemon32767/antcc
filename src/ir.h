@@ -202,6 +202,7 @@ enum fnprop {
    FNRPO   = 1<<2,
    FNDOM   = 1<<3,
    FNLOOP  = 1<<4,
+   FNALIAS = 1<<5,
 };
 
 enum inlinehint {
@@ -402,6 +403,11 @@ void abi0_call(Function *, Instr *, Block *blk, int *curi, Ref retaddr);
 /** ir_loop.c **/
 void fillloop(Function *);
 int loopopt(Function *);
+
+/** ir_alias.c **/
+void fillalias(Function *);
+enum alias { NOALIAS, MAYALIAS, MUSTALIAS };
+enum alias ptralias(Ref p1, int off1, int sz1, Ref p2, int off2, int sz2, int *diff);
 
 /** ir_simpl.c **/
 int simpl(Function *);
