@@ -1,11 +1,9 @@
+/* common subexpression elimination pass
+ * actually does (a limited form of) GVN and load forwarding */
+
 #include "ir.h"
 #include "u_chkarith.h"
 #include "u_hash.h"
-
-static inline bool
-pure(const Instr *ins) {
-   return oisarith(ins->op) || (oisload(ins->op) && !(ins->f&INSVOLATILE));
-}
 
 static inline bool
 insequ(const Instr *a, const Instr *b) {
@@ -25,7 +23,7 @@ insequ(const Instr *a, const Instr *b) {
 
 static struct Ht {
    uint t;
-   ushort memno, cutoff;
+   ushort cutoff;
    Block *b;
 } *insht;
 static uint ninsht;
@@ -46,25 +44,233 @@ hashins(const Instr *ins) {
 }
 
 static int
-uniq(int t, Block *blk, int cutoff, int memno) {
-   assert((uint)t < MAXINSTR);
-   Instr *ins = &instrtab[t];
-   if (!pure(ins)) return t;
-   for (size_t h = hashins(&instrtab[t]), i = h;; ++i) {
+uniq(int t, Block *blk, int cutoff, Instr *ins) {
+   for (size_t h = hashins(ins), i = h;; ++i) {
       struct Ht *p = &insht[i &= (ninsht-1)];
       if (!p->b) Put: {
          p->b = blk;
-         p->memno = memno;
          p->cutoff = cutoff;
          return p->t = t;
       } else if (insequ(&instrtab[p->t], ins)) {
-         if (p->cutoff == cutoff
-          && (!oisload(ins->op) || p->memno == memno)
-          && dominates(p->b, blk))
+         if (p->cutoff == cutoff && dominates(p->b, blk))
             return p->t;
          goto Put;
       }
    }
+}
+
+static struct MemHt {
+   struct Mem {
+      uint h32;
+      Ref base;
+      int off;
+      uchar esc : 1,
+            cls : 6,
+            siz;
+      Ref val; /* NOREF -> killed */
+   } *ht;
+   uint n, N;
+   bool barrier;
+} *blkmemht;
+static int memlastblk;
+
+typedef struct MemVal {
+   uchar op,  /* copy or sign ext */
+         cls; /* class of x */
+   Ref val;
+} MemVal;
+
+static size_t
+hashalias(Alias a) {
+   size_t h = HASH_STEP(HASH_INIT, a.t);
+   switch (a.t) {
+   case ACON:
+      return hashb(h, &(s64int){intconval(a.base)}, sizeof(s64int));
+   case ASYM:
+      return ptrhash(xcon2sym(a.base.i));
+   default:
+      return hashb(h, &a.base, sizeof a.base);
+   }
+}
+
+static bool
+membaseeql(Ref a, Ref b) {
+   if (a.bits == b.bits) return 1;
+   if (a.t != b.t) return 0;
+   if (a.t == RXCON)
+      return b.t == RXCON && !memcmp(&contab.p[a.i], &contab.p[b.i], sizeof *contab.p);
+   return 0;
+}
+
+static void putmem(Block *, Ref ptr, enum irclass, int siz, Ref);
+
+static inline bool
+ovlap(s64int off1, uint sz1, s64int off2, uint sz2) {
+   return off1 < off2 + sz2 && off2 < off1 + sz1;
+}
+
+static MemVal
+getmemrec(Ref ptr, int siz, Block *blk) {
+   if (wasvisited(blk)) goto Bail;
+   Alias a = getalias(ptr);
+   struct MemHt *ht = &blkmemht[blk->id];
+   bool shouldbail = 0;
+   if (ht->N) for (size_t i = hashalias(a);; ++i) {
+      struct Mem *e = &ht->ht[i & (ht->N - 1)];
+      if (membaseeql(e->base, a.base)) { /* have hit for this base pointer */
+         if (!e->val.bits && ovlap(a.off, siz, e->off, e->siz)) /* was killed? */
+            goto Bail;
+         if (e->off == a.off && e->siz == siz) /* exact match */
+            return (MemVal){Ocopy, irrefcls(e->val), e->val};
+         /* TODO partial reads(e covers [ptr,siz]) */
+         shouldbail |= ovlap(a.off, siz, e->off, e->siz);
+      } else if (!e->base.bits) {
+         break;
+      }
+   }
+   if (shouldbail || (ht->barrier && a.t != ASTKLOC) || blk->npred == 0) {
+   Bail:
+      return (MemVal){0};
+   }
+   markvisited(blk);
+   Block *p = blkpred(blk, 0);
+   if (p->id > memlastblk) goto Bail;
+   MemVal prev = getmemrec(ptr, siz, p);
+   for (int i = 1; i < blk->npred; ++i) {
+      p = blkpred(blk, i);
+      if (p->id > memlastblk) goto Bail;
+      MemVal in = getmemrec(ptr, siz, p);
+      /* N.B. merges unimplemented. bail if not all same */
+      if (!(in.op == prev.op && in.cls == prev.cls && in.val.bits == prev.val.bits))
+         goto Bail;
+   }
+   putmem(blk, ptr, prev.cls, siz, prev.val); /* memo */
+   blk->visit = 0;
+   return prev;
+}
+
+static MemVal
+getmem(Ref ptr, int siz, Block *blk) {
+   startbbvisit();
+   return getmemrec(ptr, siz, blk);
+}
+
+static void
+memrehash(struct MemHt *ht) {
+   struct Mem *old = ht->ht;
+   ht->ht = xcalloc(sizeof *ht->ht * (ht->N *= 2));
+   for (size_t i = 0, e = ht->N/2, n = ht->n; n > 0 && i < e; ++i) {
+      if (old[i].base.bits) {
+         size_t j = old[i].h32;
+         while (ht->ht[j &= ht->N - 1].base.bits) ++j;
+         ht->ht[j] = old[i];
+         --n;
+      }
+   }
+   free(old);
+}
+
+static void
+putmem(Block *blk, Ref ptr, enum irclass cls, int siz, Ref val) {
+   struct MemHt *ht = &blkmemht[blk->id];
+   if (!ht->ht) ht->ht = xcalloc(sizeof *ht->ht * (ht->N = 16));
+   else if (ht->n >= ht->N/4*3 /*load factor 75%*/) {
+      memrehash(ht);
+   }
+   Alias a = getalias(ptr);
+   for (size_t h = hashalias(a), i = h;; ++i) {
+      struct Mem *e = &ht->ht[i & (ht->N - 1)];
+      if (membaseeql(e->base, a.base)) {
+         if (e->off == a.off && e->siz == siz) {
+            e->esc |= a.t != ASTKLOC;
+            e->cls = cls;
+            e->val = val;
+            break;
+         } else {
+            /* kill if overlap. N.B. partials */
+            if (ovlap(a.off, siz, e->off, e->siz))
+               e->val = NOREF;
+         }
+      } else if (!e->base.bits) {
+         ++ht->n;
+         e->h32 = h;
+         e->base = a.base;
+         e->off = a.off;
+         e->esc = a.t != ASTKLOC;
+         e->cls = cls;
+         e->siz = siz;
+         e->val = val;
+         break;
+      }
+   }
+}
+
+static void
+killmem(Block *blk, Ref ptr, int siz) {
+   struct MemHt *ht = &blkmemht[blk->id];
+   Alias a = getalias(ptr);
+   if (a.t != ASTKLOC) ht->barrier = 1;
+   if (ht->ht) for (size_t i = 0, n = ht->n; i < ht->N && n > 0; ++i) {
+      struct Mem *e = &ht->ht[i & (ht->N - 1)];
+      if (!e->base.bits) continue;
+      --n;
+      if (!e->val.bits) continue;
+      int diff;
+      switch (ptralias(a.base, a.off, siz, e->base, e->off, e->siz, &diff)) {
+      case NOALIAS: continue;
+      case MAYALIAS:
+      case MUSTALIAS:
+         e->val = NOREF;
+         break;
+      }
+   }
+}
+
+static void
+killallmem(Block *blk) {
+   struct MemHt *ht = &blkmemht[blk->id];
+   ht->barrier = 1;
+   if (!ht->ht) return;
+   for (size_t i = 0; i < ht->N; ++i) {
+      struct Mem *e = &ht->ht[i];
+      if (e->esc) e->val = NOREF;
+   }
+}
+
+static int
+domem(int t, Block *blk, int curi) {
+   Instr *ins = &instrtab[t];
+   if (oisload(ins->op)) {
+      int siz = loadstoresz(ins->op);
+      MemVal r = getmem(ins->l, siz, blk);
+      if (r.op) {
+         enum op op = siz < cls2siz[r.cls] ? load2ext(ins->op) : r.op;
+         if (op == Ocopy && r.val.t == RTMP && r.cls == ins->cls)
+            return r.val.i;
+         if (op != r.op)
+            putmem(blk, ins->l, ins->cls, siz, mkref(RTMP, t));
+         ins->op = op;
+         inschoper(blk, ins, 0, r.val);
+         return t;
+      }
+      putmem(blk, ins->l, ins->cls, siz, mkref(RTMP, t));
+   } else if (oisstore(ins->op)) {
+      int siz = loadstoresz(ins->op);
+      killmem(blk, ins->l, siz);
+      putmem(blk, ins->l, loadstorecls(ins->op), siz, ins->r);
+   } else if (ins->op == Ocall) {
+      killallmem(blk);
+   }
+
+   return t;
+}
+
+static int
+insvalue(int t, Block *blk, int cutoff) {
+   assert((uint)t < MAXINSTR);
+   Instr *ins = &instrtab[t];
+   if (!oisarith(ins->op)) return t;
+   return uniq(t, blk, cutoff, ins);
 }
 
 int
@@ -74,20 +280,22 @@ cselim(Function *fn) {
    extern int ninstrtab;
    for (ninsht = 32; ninsht <= ninstrtab; ninsht *= 2) ;
    insht = anewnz(fn->passarena, struct Ht, ninsht);
-   int memno = 0, cutoff = 0;
+   blkmemht = anewnz(fn->passarena, struct MemHt, fn->nblk);
+   int cutoff = 0;
    Block *blk = fn->entry;
    do {
-      ++memno;
+      memlastblk = blk->id;
       for (int i = 0; i < blk->ins.n; ++i) {
          int t = blk->ins.p[i], q;
-         if ((q = uniq(t, blk, cutoff, memno)) != t) {
+         if (oisloadstore(instrtab[t].op) && !(instrtab[t].f&INSVOLATILE)) {
+            if ((q = domem(t, blk, i)) != t) goto Replc;
+         } else if ((q = insvalue(t, blk, cutoff)) != t) Replc: {
             replcuses(mkref(RTMP, t), mkref(RTMP, q), NULL, REPLC_ALL);
             delinstr(blk, i--);
             any = 1;
-         } else if (oisstore(instrtab[t].op)) {
-            /* assume everything alias everything */
-            ++memno;
          } else if (instrtab[t].op == Ocall) {
+            domem(t, blk, i);
+            /* don't want to extend live ranges past calls */
             ++cutoff;
          }
       }

@@ -1,24 +1,11 @@
 #include "ir.h"
 
-typedef struct Alias {
-   enum aliaskind {
-      ASTKLOC = 1, /* stack, local (non-escaping) */
-      ASTKESC, /* stack, escaping */
-      ASYM,
-      ACON,
-      AUNK,
-   } t;
-   Ref base;
-   int off;
-   struct Alias *dnext;
-} Alias;
-
-#define aisstk(a) in_range((a).t, ALOCSTK, AESCSTK)
+#define aisstk(a) in_range((a).t, ASTKLOC, ASTKESC)
 
 static Alias *aliastab;
 int naliastab;
 
-static Alias
+Alias
 getalias(Ref r) {
    if (r.t == RTMP && r.i < naliastab) return aliastab[r.i];
    if (r.t == RICON) return (Alias){ACON, .base = r};

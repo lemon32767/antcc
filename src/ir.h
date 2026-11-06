@@ -405,8 +405,21 @@ void fillloop(Function *);
 int loopopt(Function *);
 
 /** ir_alias.c **/
-void fillalias(Function *);
+typedef struct Alias {
+   enum aliaskind {
+      ASTKLOC = 1, /* stack, local (non-escaping) */
+      ASTKESC, /* stack, escaping */
+      ASYM,
+      ACON,
+      AUNK,
+   } t;
+   Ref base;
+   int off;
+   struct Alias *dnext;
+} Alias;
 enum alias { NOALIAS, MAYALIAS, MUSTALIAS };
+void fillalias(Function *);
+Alias getalias(Ref);
 enum alias ptralias(Ref p1, int off1, int sz1, Ref p2, int off2, int sz2, int *diff);
 
 /** ir_simpl.c **/

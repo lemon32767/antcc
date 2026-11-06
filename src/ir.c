@@ -812,6 +812,7 @@ optimize(Function *fn) {
       if (ccopt.ircheck) ircheck(fn);
       if (!(fn->prop & FNUSE)) filluses(fn);
       filldom(fn);
+      fillalias(fn);
       ipass(fn, "cselim", cselim, iter);
       freearena(fn->passarena);
       redo += ipass(fn, "simpl", simpl, iter);
