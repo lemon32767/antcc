@@ -75,8 +75,7 @@ static struct MemHt {
 static int memlastblk;
 
 typedef struct MemVal {
-   uchar op,  /* copy or sign ext */
-         cls; /* class of x */
+   uchar cls, bitoff, siz;
    Ref val;
 } MemVal;
 
@@ -121,8 +120,12 @@ getmemrec(Ref ptr, int siz, Block *blk) {
          if (!e->val.bits && ovlap(a.off, siz, e->off, e->siz)) /* was killed? */
             goto Bail;
          if (e->off == a.off && e->siz == siz) /* exact match */
-            return (MemVal){Ocopy, irrefcls(e->val), e->val};
-         /* TODO partial reads(e covers [ptr,siz]) */
+            return (MemVal){irrefcls(e->val), 0, e->siz, e->val};
+         if (e->off <= a.off && (s64int)a.off+siz <= (s64int)e->off+e->siz) { /* e covers a */
+            int diff = a.off - e->off;
+            int off = targ_bigendian ? e->siz - diff - siz : diff;
+            return (MemVal){irrefcls(e->val), 8*off, e->siz, e->val};
+         }
          shouldbail |= ovlap(a.off, siz, e->off, e->siz);
       } else if (!e->base.bits) {
          break;
@@ -141,10 +144,12 @@ getmemrec(Ref ptr, int siz, Block *blk) {
       if (p->id > memlastblk) goto Bail;
       MemVal in = getmemrec(ptr, siz, p);
       /* N.B. merges unimplemented. bail if not all same */
-      if (!(in.op == prev.op && in.cls == prev.cls && in.val.bits == prev.val.bits))
+      if (!(in.cls == prev.cls && in.bitoff == prev.bitoff && in.siz == prev.siz
+            && in.val.bits == prev.val.bits))
          goto Bail;
    }
-   putmem(blk, ptr, prev.cls, siz, prev.val); /* memo */
+   if (prev.bitoff == 0 && prev.val.bits)
+      putmem(blk, ptr, prev.cls, siz, prev.val); /* memo */
    blk->visit = 0;
    return prev;
 }
@@ -241,19 +246,46 @@ static int
 domem(int t, Block *blk, int curi) {
    Instr *ins = &instrtab[t];
    if (oisload(ins->op)) {
-      int siz = loadstoresz(ins->op);
-      MemVal r = getmem(ins->l, siz, blk);
-      if (r.op) {
-         enum op op = siz < cls2siz[r.cls] ? load2ext(ins->op) : r.op;
-         if (op == Ocopy && r.val.t == RTMP && r.cls == ins->cls)
-            return r.val.i;
-         if (op != r.op)
-            putmem(blk, ins->l, ins->cls, siz, mkref(RTMP, t));
-         ins->op = op;
-         inschoper(blk, ins, 0, r.val);
+      uint siz = loadstoresz(ins->op);
+      MemVal m = getmem(ins->l, siz, blk);
+      if (m.val.bits) {
+         assert(siz <= m.siz);
+         enum op op = siz < 4 ? load2ext(ins->op) : Ocopy;
+         if (op == Ocopy && m.val.t == RTMP && m.cls == ins->cls) {
+            assert(m.bitoff == 0);
+            return m.val.i;
+         }
+         Ref ptr = ins->l;
+         if (m.bitoff) {
+            bool highbyte = cls2siz[m.cls] == m.siz && 8*siz + m.bitoff == m.siz*8;
+            bool sgn = op == Oexts8 || op == Oexts16 || op == Oexts32;
+
+            Ref src = m.val;
+            enum irclass srck = m.cls;
+            if (kisflt(srck)) {
+               srck = siz2intcls[cls2siz[srck]];
+               src = insertinstr(blk, curi++, mkinstr1(Ocopy, srck, src));
+            }
+            Instr shft = mkinstr2(sgn && highbyte ? Osar : Oslr, srck, src, mkref(RICON, m.bitoff));
+            if (highbyte && !kisflt(ins->cls)) { /* upper bits already zero/sign extended */
+               deluse(blk, t, ins->l);
+               *ins = shft;
+               adduse(blk, t, ins->l);
+            } else { /* need to clear/sign-extend upper bits, keep ext; copy for ->flt */
+               ins->op = op;
+               inschoper(blk, ins, 0, insertinstr(blk, curi++, shft));
+            }
+         } else {
+            ins->op = op;
+            inschoper(blk, ins, 0, m.val);
+         }
+         if (op != Ocopy) /* memo this */
+            putmem(blk, ptr, ins->cls, siz, mkref(RTMP, t));
          return t;
       }
       putmem(blk, ins->l, ins->cls, siz, mkref(RTMP, t));
+   } else if (oisalloca(ins->op)) {
+      putmem(blk, mkref(RTMP, t), KI32, ins->l.i<<(ins->op-Oalloca1), NOREF);
    } else if (oisstore(ins->op)) {
       int siz = loadstoresz(ins->op);
       killmem(blk, ins->l, siz);
@@ -287,7 +319,7 @@ cselim(Function *fn) {
       memlastblk = blk->id;
       for (int i = 0; i < blk->ins.n; ++i) {
          int t = blk->ins.p[i], q;
-         if (oisloadstore(instrtab[t].op) && !(instrtab[t].f&INSVOLATILE)) {
+         if (oisalloca(instrtab[t].op) || (oisloadstore(instrtab[t].op) && !(instrtab[t].f&INSVOLATILE))) {
             if ((q = domem(t, blk, i)) != t) goto Replc;
          } else if ((q = insvalue(t, blk, cutoff)) != t) Replc: {
             replcuses(mkref(RTMP, t), mkref(RTMP, q), NULL, REPLC_ALL);
@@ -300,6 +332,8 @@ cselim(Function *fn) {
          }
       }
    } while ((blk = blk->lnext) != fn->entry);
+   for (int i = 0; i < fn->nblk; ++i)
+      free(blkmemht[i].ht);
    return any;
 }
 
