@@ -241,8 +241,8 @@ alloccopy(Arena **arena, const void *src, uint siz, uint align) {
 #define anewz(a, T) (T *)allocz((a), sizeof(T), _Alignof(T))
 #define anewn(a, T, n) (T *)alloc((a), chkx_umul(sizeof(T), (n)), _Alignof(T))
 #define anewnz(a, T, n) (T *)allocz((a), chkx_umul(sizeof(T), (n)), _Alignof(T))
-#define CHKPTR(T, p) (0 ? (T *)0 : (p))
-#define anewcopy(a, T, s) (T *)alloccopy((a), CHKPTR(T, s), sizeof(T), _Alignof(T))
+#define CHKPTR(T, ...) (0 ? (T *)0 : (__VA_ARGS__))
+#define anewcopy(a, T, ...) (T *)alloccopy((a), CHKPTR(T, __VA_ARGS__), sizeof(T), _Alignof(T))
 #define anewcopyn(a, T, s, n) (T *)alloccopy((a), CHKPTR(T, s), chkx_umul(sizeof(T), (n)), _Alignof(T))
 
 /** bitset (u_bits.h) **/
