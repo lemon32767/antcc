@@ -9,6 +9,7 @@
 #include "obj.h"
 #include "a_sys.h"
 #include <string.h>
+#include <stdio.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <sys/types.h>
@@ -167,15 +168,29 @@ priinfo(int extra) {
 
 static const TargTriple host_targ;
 
+static void optpfile(FILE *);
+
 static void
 optparse(char **args) {
    char *arg;
    const char *x;
-   enum inft ft = IFTauto;
+   static enum inft ft = IFTauto;
    static bool setpie = 0;
+   static int depth;
 
    while ((arg = *++args)) {
-      if (*arg++ != '-' || !*arg) {
+      if (*arg == '@') { /* read opts from file */
+         FILE *f = fopen(arg+1, "r");
+         if (f) {
+            if (depth > 20) fatal(NULL, "too many @-files");
+            ++depth;
+            optpfile(f), fclose(f);
+            --depth;
+         } else {
+            error(NULL, "cannot open %'s: %s", arg+1, strerror(errno));
+         }
+         continue;
+      } else if (*arg++ != '-' || !*arg) {
          vpush(&task.inf, ((InFile) {
             ft ? ft : ftdetect(arg-1),
             arg[-1] != '-' ? arg-1 : "/dev/stdin"
@@ -439,6 +454,7 @@ optparse(char **args) {
       } else UnkOption: error(NULL, "unrecognized command-line option: %'s", arg-1);
    }
 breakbreak:
+   if (depth) return;
 
    if (task.inf.n == 0) {
       if (ccopt.verbose) {
@@ -469,6 +485,35 @@ breakbreak:
    }
    if (!in_range(task.outft, OFTexe, OFTdll) && task.outft != OFTc && task.inf.n > 1)
       fatal(NULL, "too many input files");
+}
+
+static void
+optpfile(FILE *f) {
+   DEF_SVEC(char *, 20, args);
+   DEF_SVEC(char, 100, buf);
+   for (int q=0, c; (c = fgetc(f)) != EOF || buf.n > 0;) {
+      if ((aisspace(c) && !q) || c == EOF) {
+      Push:
+         if (buf.n) {
+            vpush(&buf, 0);
+            vpush(&args, alloccopy(&globarena, buf.p, buf.n, 1));
+            vfree(&buf);
+         }
+         continue;
+      } else if (!q && (c == '\'' || c == '"') && !buf.n) {
+         q = c;
+         continue;
+      } else if (q && c == q) {
+         q = 0;
+         goto Push;
+      } else if (q && c == '\\') {
+         if ((c = fgetc(f)) == EOF) continue;
+      }
+      vpush(&buf, c);
+   }
+   vpush(&args, NULL);
+   optparse(alloccopy(&globarena, args.p, args.n*sizeof *args.p, 1));
+   vfree(&buf), vfree(&args);
 }
 
 static const char *
@@ -1041,6 +1086,7 @@ static const char h_options[] = {
   "-x<c|o> \tSpecify type of next input file (_c_: C source; _o_: object file).\n"
   "-v     \tVerbose output.\n"
   "--version \tPrint version.\n"
+  "#@_file_ \tRead whitespace-separated options from <file>.\n"
   "Preprocessor options:\n"
   "#-iquote <dir>\n"
   "#-isystem <dir>\n"
@@ -1132,7 +1178,7 @@ helpfmt(WriteBuf *buf, const char *s, int man) {
          bfmt(buf, "\n.RE\n.PP\n");
          ident = 0;
       } else {
-         if (nl && (c == '-' || c == '$')) { /* options */
+         if (nl && (c == '-' || c == '$' || c == '@')) { /* options */
             list = 1;
             if (!man) bfmt(buf, " ");
             else if (man != 2) {
