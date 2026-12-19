@@ -196,7 +196,14 @@ unop(Expr *ex, enum evalmode mode) {
       }
       return 0;
    }
-   if (!eval(sub, mode)) return 0;
+   if (!eval(sub, mode)) {
+      if (mode == EVINTCONST && isint(ex->ty) && ex->t == ECAST && isflt(sub->ty) && sub->t == ENUMLIT) {
+         /* C11 allows 'float constants that are the immediate operands of casts' as
+          * integer constant expressions */
+      } else {
+         return 0;
+      }
+   }
    switch (ex->t) {
    case ECAST:
       if (ex->ty.t == TYPTR && sub->t == ENUMLIT) {
