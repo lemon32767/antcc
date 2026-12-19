@@ -539,15 +539,15 @@ relationalcheck(const Expr *a, const Expr *b) {
 }
 
 /* folding where a constant expression is required as an extension, with a warning */
-static bool
+bool
 eval2xintcon(Expr *ex) {
    if (!isint(ex->ty)) return 0;
    if (ex->t == ENUMLIT) return 1;
-   if (eval(ex, EVINTCONST)) return 1;
+   if (eval(ex, EVINTCONST)) return ex->t == ENUMLIT;
    if (eval(ex, EVFOLD)) {
       warn(&ex->span, "expression is not a integer constant expression; "
                       "folding it here is an extension");
-      return 1;
+      return ex->t == ENUMLIT;
    }
    return 0;
 }

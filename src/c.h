@@ -187,6 +187,7 @@ extern Type cvalistty;
 int envadddecl(Env *env, const Decl *d);
 int putexterndecl(CComp *, const Span *, internstr, Type);
 bool assigncheck(Type t, const Expr *src);
+bool eval2xintcon(Expr *);
 struct Function;
 union Ref expraddr(struct Function *, const Expr *);
 union Ref scalarcvt(struct Function *, Type to, Type from, union Ref);

@@ -163,6 +163,23 @@ alloca_comp(Function *fn, Expr *ex, bool discard) {
    return addinstr(fn, alloc);
 }
 
+/* __builtin_choose_expr */
+static bool
+choose_expr_sema(CComp *cm, Expr *ex) {
+   if (!callcheck(&ex->span, 3, (const Type []){{.t=TYINT}, ANYTYPE, ANYTYPE}, ex->narg, ex->sub+1))
+      return *ex = mkexpr(ENUMLIT, ex->span, mktype(TYINT),), 0;
+   bool t = 0, ok;
+   if ((ok = eval2xintcon(&ex->sub[1]))) {
+      assert(ex->sub[1].t == ENUMLIT);
+      t = ex->sub[1].u;
+   } else {
+      error(&ex->sub[1].span, "condition is not a constant expression");
+   }
+   *ex = ex->sub[3-t];
+   return ok;
+}
+static Ref choose_expr_comp(Function *fn, Expr *ex, bool c) { assert(0); }
+
 static void
 libcfallback(CComp *cm, Expr *ex, const char *name, Type ret, const Type *par, int npar) {
    Type fnty = mkfntype(ret, npar, par, 0, 0);
@@ -260,6 +277,7 @@ DEF_BITOP(parity, x,
    _(va_start) _(va_copy) _(va_end) \
    _(trap) _(bswap16) _(bswap32) _(bswap64) \
    _(unreachable) _(constant_p) _(expect) _(alloca) \
+   _(choose_expr) \
    _(huge_val) _(huge_valf) _(huge_vall) \
    _(inf) _(inff) _(infl) \
    _(nan) _(nanf) _(nanl) _(nans) _(nansf) _(nansl) \
