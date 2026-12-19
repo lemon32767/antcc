@@ -1075,6 +1075,15 @@ genericexpr(CComp *cm, Span *span) {
    return mkexpr(ENUMLIT, *span, mktype(TYINT),);
 }
 
+/* recursively remove array qualifiers */
+static Type
+arrunqual(Type ty) {
+   if (isvla(ty)) return mkvlarrtype(arrunqual(typechild(ty)), 0, typedata[ty.dat].vlasizeref);
+   if (ty.t == TYARRAY && isincomplete(ty)) return mkunszarrtype(arrunqual(typechild(ty)), 0);
+   if (ty.t == TYARRAY) return mkarrtype(arrunqual(typechild(ty)), 0, typearrlen(ty));
+   return ty;
+}
+
 static Expr
 typescompatexpr(CComp *cm, Span *span) {
    bool r = 0;
@@ -1091,7 +1100,11 @@ typescompatexpr(CComp *cm, Span *span) {
    peek(cm, &tk);
    if (expect(cm, ')', NULL))
       joinspan(&span->ex, tk.span.ex);
-   if (r) r = typescompat(&(Type){0}, ty1, ty2);
+   if (r) {
+      /* GCC considers `int[]' and `int const[]' compatible here, as well as
+       * `const int[2][3]', `int[2][3]', but not `int (*)[5]', `const int (*)[5]' */
+      r = typescompat(NULL, arrunqual(ty1), arrunqual(ty2));
+   }
 End:
    return mkexpr(ENUMLIT, *span, mktype(TYINT), .u = r);
 }
@@ -3418,8 +3431,13 @@ declarator(DeclState *st, CComp *cm, Span span0, Attrs attr0, uint align) {
             bool vlaok = (cm->fn ? st->kind != DFIELD && !(st->scls & (SCSTATIC|SCEXTERN))
                                  : inparam) && ccopt.cstd > STDC89;
             if (!ex->t) { /* ['*'] */
-               if (l->prev != &list) error(&l->span, "[*] array declarator is not allowed here");
-               decl.ty = mkarrtype(decl.ty, decl.qual, 0);
+               if (!vlaok) {
+                  error(&l->span, "[*] array declarator is not allowed here");
+                  decl.ty = mkarrtype(decl.ty, decl.qual, 1);
+               } else {
+                  /* simulate unk-size VLA with a count of one, which is also what GCC seems to do */
+                  decl.ty = mkvlarrtype(decl.ty, decl.qual, typesizeref(decl.ty).bits);
+               }
             } else if (vlaok && isint(ex->ty) && (!eval(ex, EVFOLD) || isvla(decl.ty))) {
                /* VLA */
                if (cm->fn) {
@@ -3427,7 +3445,7 @@ declarator(DeclState *st, CComp *cm, Span span0, Attrs attr0, uint align) {
                   Ref siz = arithbinop(cm->fn, Omul, targ_sizetype, typesizeref(decl.ty), n);
                   decl.ty = mkvlarrtype(decl.ty, decl.qual, siz.bits);
                } else {
-                  decl.ty = mkvlarrtype(decl.ty, decl.qual, UNDREF.bits);
+                  decl.ty = mkvlarrtype(decl.ty, decl.qual, typesizeref(decl.ty).bits);
                   LazyVLA lz = {.ty = decl.ty, anewcopy(&cm->exarena, Expr, ex)},
                           *p = anewcopy(&cm->exarena, LazyVLA, &lz);
                   *cm->lazyvla.tail = p, cm->lazyvla.tail = &p->next;

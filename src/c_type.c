@@ -301,6 +301,12 @@ typescompat(Type *pcompt, Type t1, Type t2) {
    if (t1.bits == t2.bits) {
       if (pcompt) *pcompt = t1;
       return 1;
+   } else if (t1.t == TYENUM && t2.t == typedata[t1.dat].backing) {
+      if (pcompt) *pcompt = t2;
+      return 1;
+   } else if (t2.t == TYENUM && t1.t == typedata[t2.dat].backing) {
+      if (pcompt) *pcompt = t1;
+      return 1;
    }
    if (t1.t != t2.t) return 0;
    if (t1.t == TYPTR) {
