@@ -1,5 +1,6 @@
 #include "c.h"
 #include "ir.h"
+#include "u_bits.h"
 
 static const Type ANYTYPE = { .bits = -1u };
 
@@ -183,7 +184,7 @@ static Ref choose_expr_comp(Function *fn, Expr *ex, bool c) { assert(0); }
 static void
 libcfallback(CComp *cm, Expr *ex, const char *name, Type ret, const Type *par, int npar) {
    Type fnty = mkfntype(ret, npar, par, 0, 0);
-   ex->sub[0] = mkexpr(ESYM, ex->span, fnty, .decl = putexterndecl(cm, &ex->span, intern(name), fnty));
+   ex->sub[0] = mkexpr(ESYM, ex->span, fnty, .decl = putexterndecl(cm, &ex->span, intern(name), intern(name), fnty));
 }
 #define DEF_MATH_CONST(name, type,a,F, val, hasfallback)                          \
    static bool                                                                    \
@@ -205,19 +206,19 @@ libcfallback(CComp *cm, Expr *ex, const char *name, Type ret, const Type *par, i
 #define bits2d(b) ((union{u64int i; double f;}){(b)}).f
 #define bits2f(b) ((union{uint   i; float  f;}){(b)}).f
 static const Type ccharptrt = {.t=TYPTR, .flag=TFCHLDPRIM|QCONST, .child=TYCHAR};
-DEF_MATH_CONST(huge_val,  TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), NULL)
-DEF_MATH_CONST(huge_valf, TYFLOAT,,s,bits2f(0x7f800000), NULL)
-DEF_MATH_CONST(inf,  TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), NULL)
-DEF_MATH_CONST(inff, TYFLOAT,,s,bits2f(0x7f800000), NULL)
+DEF_MATH_CONST(huge_val,  TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), 0)
+DEF_MATH_CONST(huge_valf, TYFLOAT,,s,bits2f(0x7f800000), 0)
+DEF_MATH_CONST(inf,  TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), 0)
+DEF_MATH_CONST(inff, TYFLOAT,,s,bits2f(0x7f800000), 0)
 DEF_MATH_CONST(nan,  TYDOUBLE,ccharptrt,d,bits2d(0x7ff8000000000000), 1)
 DEF_MATH_CONST(nanf, TYFLOAT,ccharptrt,s,bits2f(0x7fc00000), 1)
-DEF_MATH_CONST(nans, TYDOUBLE,ccharptrt,d,bits2d(0x7ff0000000000001), NULL)
-DEF_MATH_CONST(nansf, TYFLOAT,ccharptrt,s,bits2f(0x7f800001), NULL)
+DEF_MATH_CONST(nans, TYDOUBLE,ccharptrt,d,bits2d(0x7ff0000000000001), 0)
+DEF_MATH_CONST(nansf, TYFLOAT,ccharptrt,s,bits2f(0x7f800001), 0)
 /* long double stubs to double */
-DEF_MATH_CONST(huge_vall, TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), NULL)
-DEF_MATH_CONST(infl, TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), NULL)
-DEF_MATH_CONST(nanl, TYDOUBLE,ccharptrt,d,bits2d(0x7ff8000000000000), NULL)
-DEF_MATH_CONST(nansl, TYDOUBLE,ccharptrt,d,bits2d(0x7ff0000000000001), NULL)
+DEF_MATH_CONST(huge_vall, TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), 0)
+DEF_MATH_CONST(infl, TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), 0)
+DEF_MATH_CONST(nanl, TYDOUBLE,ccharptrt,d,bits2d(0x7ff8000000000000), 0)
+DEF_MATH_CONST(nansl, TYDOUBLE,ccharptrt,d,bits2d(0x7ff0000000000001), 0)
 
 DEF_FNLIKE_SEMA(isnan, mktype(TYINT), mktype(TYDOUBLE))
 static Ref
@@ -315,6 +316,73 @@ builtin_va_arg_comp(Function *fn, const Expr *ex, bool discard) {
    return addinstr(fn, mkinstr2(Ovaarg, k, exprvalue(fn, ex->sub), mktyperef(mkirtype(ex->ty))));
 }
 
+int
+gcc_lib_builtin(CComp *cm, const Span *span, const char *name, uint len) {
+   enum {TYNORETURN = -20, TYCVOIDP, TYVOIDP, TYCCHARP, TYCHARP, TYWINT_T, TYFILEP,
+         TYINTP, TYFLOATP, TYDOUBLEP, TYLDOUBLEP, TYINTMAX_T, TYSIZE_T, TYSSIZE_T,
+         TYVARARGS, TYVA_LIST};
+   static struct f {
+      const char *name;
+      union {
+         struct { short ret, param[4], nparam; };
+         struct { Type ty; bool noret; };
+      };
+   } tab[] = {
+      /* macro hax */
+#define EXPAND(...) __VA_ARGS__
+#define NARG(...) NARG_(__VA_ARGS__,4,3,2,1,0)
+#define NARG_(a,b,c,d,N,...) N
+#define CAT(a,b)   CAT_(a,b)
+#define CAT_(a,b)  a##b
+#define PAR(x) PAR_(EXPAND x)
+#define PAR_(...) CAT(PAR_, NARG(__VA_ARGS__))(__VA_ARGS__)
+#define PAR_1(a)       TY##a
+#define PAR_2(a,b)     TY##a,TY##b
+#define PAR_3(a,b,c)   TY##a,TY##b,TY##c
+#define PAR_4(a,b,c,d) TY##a,TY##b,TY##c,TY##d
+#define _(nam,ret,par) {#nam, {{TY##ret, {PAR(par)}, NARG(EXPAND par)}}},
+#include "c_builtin_lib_sigs.def"
+   };
+   static Type dyn[-TYNORETURN+1];
+   if (!dyn[-TYNORETURN].t) {
+      dyn[-TYNORETURN] = mktype(TYVOID);
+      dyn[-TYCVOIDP] = mkptrtype(mktype(TYVOID), QCONST);
+      dyn[-TYVOIDP] = mkptrtype(mktype(TYVOID), 0);
+      dyn[-TYCCHARP] = mkptrtype(mktype(TYCHAR), QCONST);
+      dyn[-TYCHARP] = mkptrtype(mktype(TYCHAR), 0);
+      dyn[-TYWINT_T] = mktype(targ_wchartype - isunsignedt(targ_wchartype));
+      dyn[-TYFILEP] = dyn[-TYVOIDP]; /* hmm.. */
+      dyn[-TYINTP] = mkptrtype(mktype(TYINT), 0);
+      dyn[-TYFLOATP] = mkptrtype(mktype(TYFLOAT), 0);
+      dyn[-TYDOUBLEP] = mkptrtype(mktype(TYDOUBLE), 0);
+      dyn[-TYLDOUBLEP] = mkptrtype(mktype(TYLDOUBLE), 0);
+      dyn[-TYINTMAX_T] = mktype(targ_primsizes[TYLONG] == 8 ? TYLONG : TYVLONG);
+      dyn[-TYSIZE_T] = mktype(targ_sizetype);
+      dyn[-TYSSIZE_T] = mktype(targ_sizetype - 1);
+      dyn[-TYVA_LIST] = typedecay(cvalistty);
+      for (struct f *f = tab; f != tab+countof(tab); ++f) {
+         Type par[4];
+         int n = f->nparam, var = 0;
+         if ((n == 1 && f->param[0] == TYVOID) || (var = f->param[n-1] == TYVARARGS)) --n;
+         for (int i = 0; i < n; ++i)
+            par[i] = f->param[i] < 0 ? dyn[-f->param[i]] : mktype(f->param[i]);
+         Type ty = mkfntype(f->ret < 0 ? dyn[-f->ret] : mktype(f->ret), n, par, /*kandr=*/0, var);
+         f->noret = f->ret == TYNORETURN;
+         f->ty = ty;
+      }
+   }
+   if (strncmp(name, "__builtin_", 10) != 0) return -1;
+   for (const struct f *f = tab; f != tab+countof(tab); ++f) {
+      if (!strncmp(f->name, name+10, len-10) && !f->name[len-10]) {
+         if (!cm) return 0;
+         int d = putexterndecl(cm, span, internn(name, len), internn(name+10, len-10), f->ty);
+         if (f->noret) setattr(&declsbuf.p[d].attr, ATTRnoreturn);
+         return d;
+      }
+   }
+   return -1;
+}
+
 bool
 hasbuiltin(const char *name, uint len) {
    for (int i = 0; i < countof(tab); ++i)
@@ -323,6 +391,7 @@ hasbuiltin(const char *name, uint len) {
    if (!strcmp(name, "__builtin_offsetof")) return 1;
    if (!strcmp(name, "__builtin_va_arg")) return 1;
    if (!strcmp(name, "__builtin_types_compatible_p")) return 1;
+   if (gcc_lib_builtin(NULL,NULL,name,len) != -1) return 1;
    return 0;
 }
 

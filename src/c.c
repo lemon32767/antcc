@@ -271,8 +271,8 @@ putdecl(CComp *cm, Decl *decl) {
 }
 
 int
-putexterndecl(CComp *cm, const Span *span, internstr name, Type ty) {
-   Decl decl = { .ty = ty, .scls = SCEXTERN, .span = *span, .name = name, .sym = name };
+putexterndecl(CComp *cm, const Span *span, internstr name, internstr sym, Type ty) {
+   Decl decl = { .ty = ty, .scls = SCEXTERN, .span = *span, .name = name, .sym = sym };
    return putdecl(cm, &decl);
 }
 
@@ -799,7 +799,7 @@ callexpr(CComp *cm, const Span *span_, const Expr *callee) {
       ty = mkfntype(mktype(TYINT), 0, NULL, /* kandr */ 1, 0);
       warn(&span, "call to undeclared function '%s'", name);
       ((Expr *)callee)->ty = ty;
-      ((Expr *)callee)->decl = putexterndecl(cm, &span, name, ty);
+      ((Expr *)callee)->decl = putexterndecl(cm, &span, name, name, ty);
    }
 
    if (!builtin) {
@@ -839,7 +839,7 @@ callexpr(CComp *cm, const Span *span_, const Expr *callee) {
    }
    if (!spanok || !joinspan(&span.ex, tk.span.ex)) span = *span_;
 
-   if (td && !td->variadic && !td->kandr && args.n < td->nmemb) {
+   if (td && !td->kandr && args.n < td->nmemb) {
       error(&tk.span, "not enough args to function taking %d param%s",
             td->nmemb, td->nmemb != 1 ? "s" : "");
       printsig = 1;
@@ -1294,7 +1294,13 @@ Unary:
          } else if (ctx == EATTRARG && nunop == 0 && (peek(cm, NULL) == ',' || peek(cm, NULL) == ')')) {
             return ex = mkexpr(ESYM, tk.span, mktype(IMPLICITSYMTY), .implicitsym = tk.name);
          } else if (peek(cm, NULL) == '(') { /* implicit function decl? */
-            ex = mkexpr(ESYM, tk.span, mktype(IMPLICITSYMTY), .implicitsym = tk.name);
+            int idecl;
+            if (!strncmp(tk.s, "__builtin_",10) && (idecl = gcc_lib_builtin(cm, &tk.span, tk.s, tk.len)) >= 0) {
+               /* a __builtin_x lib call */
+               ex = mkexpr(ESYM, tk.span, declsbuf.p[idecl].ty, .decl = idecl);
+            } else {
+               ex = mkexpr(ESYM, tk.span, mktype(IMPLICITSYMTY), .implicitsym = tk.name);
+            }
          } else {
             error(&tk.span, "undeclared identifier %'tk", &tk);
             /* XXX really need a special ERROR type.. */

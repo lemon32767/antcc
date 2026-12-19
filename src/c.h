@@ -185,7 +185,7 @@ typedef struct Decl {
 extern struct declsbuf {vec_of(Decl);} declsbuf;
 extern Type cvalistty;
 int envadddecl(Env *env, const Decl *d);
-int putexterndecl(CComp *, const Span *, internstr, Type);
+int putexterndecl(CComp *, const Span *, internstr name, internstr sym, Type);
 bool assigncheck(Type t, const Expr *src);
 bool eval2xintcon(Expr *);
 struct Function;
@@ -215,6 +215,7 @@ struct Builtin {
 /** builtin.c **/
 void putbuiltins(Env *, const Span *);
 union Ref builtin_va_arg_comp(struct Function *, const Expr *, bool discard);
+int gcc_lib_builtin(CComp *, const Span *, const char *name, uint len);
 
 enum evalmode {
    EVNONE,
