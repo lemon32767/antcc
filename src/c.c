@@ -406,7 +406,8 @@ isexprtok(CComp *cm) {
          tk('+'), tk('-'), tk('*'), tk('&'), tk('~'), tk('!'), tk(TKINC), tk(TKDEC),
          tk(TKWsizeof), tk(TKW_Alignof), tk(TKWalignof), tk(TKWtrue), tk(TKWfalse),
          tk('('), tk(TKNUMLIT), tk(TKCHRLIT), tk(TKSTRLIT), tk(TKW_Generic),
-         tk(TKW__builtin_va_arg), tk(TKW__builtin_offsetof), tk(TKWnullptr),
+         tk(TKW__builtin_va_arg), tk(TKW__builtin_offsetof),
+         tk(TKW__builtin_types_compatible_p), tk(TKWnullptr),
 #undef tk
       };
       return tk.t < countof(tks) && tks[tk.t];
@@ -1071,7 +1072,28 @@ genericexpr(CComp *cm, Span *span) {
       joinspan(&ex.span.ex, tk.span.ex);
       return ex;
    }
-   return mkexpr(ENUMLIT,*span,mktype(TYINT),);
+   return mkexpr(ENUMLIT, *span, mktype(TYINT),);
+}
+
+static Expr
+typescompatexpr(CComp *cm, Span *span) {
+   bool r = 0;
+   if (!expect(cm, '(', "after __builtin_types_compatible_p")) goto End;
+   Token tk;
+   Decl decl = pdecl(&(DeclState){DCASTEXPR}, cm);
+   Type ty1 = decl.ty, ty2;
+   peek(cm, &tk);
+   if ((r = expect(cm, ',', NULL))) {
+      joinspan(&span->ex, tk.span.ex);
+      decl = pdecl(&(DeclState){DCASTEXPR}, cm);
+      ty2 = decl.ty;
+   }
+   peek(cm, &tk);
+   if (expect(cm, ')', NULL))
+      joinspan(&span->ex, tk.span.ex);
+   if (r) r = typescompat(&(Type){0}, ty1, ty2);
+End:
+   return mkexpr(ENUMLIT, *span, mktype(TYINT), .u = r);
 }
 
 static inline int
@@ -1318,6 +1340,10 @@ Unary:
    case TKW__builtin_offsetof:
       span = tk.span;
       ex = offsetofexpr(cm, &span);
+      break;
+   case TKW__builtin_types_compatible_p:
+      span = tk.span;
+      ex = typescompatexpr(cm, &span);
       break;
    case TKW_Generic:
       span = tk.span;
