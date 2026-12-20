@@ -187,6 +187,7 @@ targ_init(const char *starg, const TargTriple *dfault) {
    sizes[TYBOOL] = sizes[TYCHAR] = sizes[TYSCHAR] = sizes[TYUCHAR] = 1;
    sizes[TYSHORT] = sizes[TYUSHORT] = 2;
    sizes[TYUINT] = sizes[TYINT] = 4;
+   sizes[TYVOID] = 1; /* for GNU style void pointer arithmetic */
    sizes[TYFLOAT] = 4;
    sizes[TYDOUBLE] = 8;
    sizes[TYLDOUBLE] = 8;

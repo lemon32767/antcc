@@ -289,8 +289,9 @@ binop(Expr *ex, enum evalmode mode) {
    case ESUB|U:
    case ESUB|S: if (opty.t == TYPTR) {
                    assert(a->t == ENUMLIT && b->t == ENUMLIT);
-                   assert(!isincomplete(typechild(ex->ty)));
-                   a->u = (a->u - b->u) / typesize(typechild(ex->ty));
+                   Type base = typechild(ex->ty);
+                   assert(!isincomplete(base) || base.t == TYVOID);
+                   a->u = (a->u - b->u) / typesize(base);
                 } else a->u -= b->u;
                 break;
    case ESUB|FS: a->fs -= b->fs; break;

@@ -454,16 +454,27 @@ initcheck(Type t, const Expr *src) {
    return 0;
 }
 
+static bool
+ptrarithcheck(Type ty, const Span *span) {
+   if ((ty = typedecay(ty)).t != TYPTR) return 1;
+   Type base = typechild(ty);
+   if (ty.t == TYPTR && base.t == TYVOID)
+      return warn(span, "arithmetic on void pointer"), 1;
+   else if (ty.t == TYPTR && isincomplete(base))
+      return error(span, "arithmetic on pointer to incomplete type '%ty'", ty), 0;
+   else if (ty.t == TYPTR && base.t == TYFUNC)
+      return error(span, "arithmetic on function pointer '%ty'", ty), 0;
+   return 1;
+}
+
 static void
 incdeccheck(enum toktag tt, const Expr *ex, const Span *span) {
    if (!isscalar(ex->ty))
       error(&ex->span, "invalid operand to %tt '%ty'", tt, ex->ty);
    else if (!islvalue(ex))
       error(&ex->span, "operand to %tt is not an lvalue", tt);
-   else if (ex->ty.t == TYPTR && isincomplete(typechild(ex->ty)))
-      error(span, "arithmetic on pointer to incomplete type '%ty'", ex->ty);
-   else if (ex->ty.t == TYPTR && typechild(ex->ty).t == TYFUNC)
-      error(span, "arithmetic on function pointer '%ty'", ex->ty);
+   else
+      ptrarithcheck(ex->ty, span);
 }
 
 static bool /* 6.5.4 Cast operators */
@@ -687,21 +698,14 @@ bintypecheck(const Span *span, enum toktag tt, Expr *lhs, Expr *rhs) {
          assert(ty.t);
       } else if ((ty.t == TYPTR || ty.t == TYARRAY) && isint(rhs->ty)) {
          /* ptr +/- int */
-         Type pointee = typechild(ty);
-         if (isincomplete(pointee))
-            error(span, "arithmetic on pointer to incomplete type '%ty'", ty);
-         else if (pointee.t == TYFUNC)
-            error(span, "arithmetic on function pointer '%ty'", ty);
+         ptrarithcheck(ty, span);
          ty = typedecay(ty);
       } else if (tt == '-' && isptrcvt(ty) && isptrcvt(rhs->ty)) {
          /* ptr - ptr */
          Type pointee1 = typechild(typedecay(ty)),
-                    pointee2 = typechild(typedecay(rhs->ty));
-         if (isincomplete(pointee1))
-            error(span, "arithmetic on pointer to incomplete type '%ty'", ty);
-         else if (pointee1.t == TYFUNC)
-            error(span, "arithmetic on function pointer '%ty'", lhs->ty);
-         else if (!typescompat(NULL, pointee1, pointee2)) {
+              pointee2 = typechild(typedecay(rhs->ty));
+         bool ok = ptrarithcheck(ty, span);
+         if (ok && !typescompat(NULL, pointee1, pointee2)) {
             error(span, "arithmetic on incompatible pointer types: '%ty', '%ty'",
                   ty, rhs->ty);
          }
