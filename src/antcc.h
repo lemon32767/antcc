@@ -77,6 +77,7 @@ lowestsetbit(u64int x) {
 #define aisalpha(c) in_range((c)|0x20, 'a', 'z')
 static inline bool aisspace(int c) { return c == ' ' || in_range(c, '\t', '\r'); }
 static inline bool aisxdigit(int c) { return aisdigit(c) || in_range(c|0x20, 'a', 'f'); }
+typedef struct Arena Arena;
 
 /******************/
 /* COMPILER STATE */
@@ -160,8 +161,8 @@ extern TargTriple target;
 enum objkind { OBJELF };
 extern const struct MCTarg *mctarg;
 bool targ_init(const char *, const TargTriple *dfault);
-const char *targ_canon_triple(TargTriple);
-const char **targ_list_triples(int *n);
+const char *targ_canon_triple(Arena **, TargTriple);
+const char **targ_list_triples(Arena **, int *n);
 
 /** shared by IR and OBJ */
 enum symflags {
@@ -218,13 +219,13 @@ xbgrow_(void **p, size_t n) {
 
 
 /** arenas **/
-typedef struct Arena {
+struct Arena {
    uint cap : 31,
         dyn : 1;
    uint n;
-   struct Arena *prev;
+   Arena *prev;
    uchar mem[];
-} Arena;
+};
 
 extern Arena *globarena;
 

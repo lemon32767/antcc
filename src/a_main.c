@@ -221,8 +221,8 @@ optparse(char **args) {
          exit(0);
       } else if (!strcmp(arg, "print-targets")) {
          int n;
-         const char **targets = targ_list_triples(&n);
-         const char *native = targ_canon_triple(host_targ);
+         const char **targets = targ_list_triples(&globarena, &n);
+         const char *native = targ_canon_triple(&globarena, host_targ);
          pfmt("Targets:\n");
          pfmt("  %s (native)\n", native);
          if (n) pfmt(" cross-compilation, may require external toolchain:\n");
