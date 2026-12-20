@@ -296,9 +296,8 @@ symaccess(int con) {
 }
 
 MCTarg t_aarch64_aapcs = {
-   .gpr0 = R0, .ngpr = 31,
-   .gprscratch = R(16), .fprscratch = V(31),
-   .fpr0 = V0, .nfpr = 32,
+   .rf = {{R0, 31, R(16)}, {V0, 32, V(31)}},
+   .nrf = 2,
    .rcallee = BIT(R(19)) | BIT(R(20)) | BIT(R(21)) | BIT(R(22)) | BIT(R(23))
             | BIT(R(24)) | BIT(R(25)) | BIT(R(26)) | BIT(R(27)) | BIT(R(28))
             | BIT( V(8)) | BIT( V(9)) | BIT(V(10)) | BIT(V(11)) | BIT(V(12))

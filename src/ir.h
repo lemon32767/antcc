@@ -232,18 +232,19 @@ typedef struct Function {
 
 #define FREQUIRE(_prop) assert((fn->prop & (_prop)) == (_prop) && "preconditions not met")
 
+enum { MAXMCREGFILES = 3 };
+typedef struct MCRegFile MCRegFile;
 typedef struct MCTarg {
-   short gpr0, /* first gpr */
-         ngpr, /* gpr count */
-         gprscratch, fprscratch, /* scratch registers for regalloc */
-         fpr0, /* first fpr */
-         nfpr; /* fpr count */
+   struct MCRegFile {
+      short r0, n, scratch;
+   } rf[MAXMCREGFILES];
+   short nrf;
    regset rcallee, /* callee-saved */
           rglob;   /* globally live (never used for regalloc) */
+   const char (*rnames)[6];
    enum mcfeat {
       MFEATPOPCNT = 1<<0,
    } feat;
-   const char (*rnames)[6];
    enum objkind objkind;
    /* abiret: lower return type:
     *  scalar/small struct -> returns number of regs (1..2),

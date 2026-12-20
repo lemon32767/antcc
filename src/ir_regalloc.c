@@ -13,12 +13,6 @@
 
 #define DBG(...) if (ra->debug && dumpfilt(&ra->fn->name->c)) bfmt(ccopt.dbg.out, __VA_ARGS__)
 
-/* XXX will need a 3rd set for x86 FPU regs */
-static regset gpregset, fpregset;
-
-#define isfpr(reg) in_range((reg), mctarg->fpr0, mctarg->fpr0 + mctarg->nfpr - 1)
-#define isgpr(reg) in_range((reg), mctarg->gpr0, mctarg->gpr0 + mctarg->ngpr - 1)
-
 /* an allocated physical register or stack slot */
 enum { ADEAD, AREG, ASTACK };
 enum { ALLOCSLOTBITS = 14 };
@@ -37,8 +31,8 @@ typedef struct Interval Interval;
 struct Interval {
    Interval *next; /* for linked list of unhandled, active & inactive sets in linear scan */
    Alloc alloc;
-   schar rhint : 7; /* register hint */
-   bool fpr : 1; /* needs float register? */
+   schar rhint; /* register hint */
+   uchar rf; /* reg file */
    ushort _len;
    uint cost; /* spilling cost estimate */
 
@@ -60,6 +54,7 @@ typedef struct FixInterval {
     * register(s) can appear in different disjoint FixIntervals */
 } FixInterval;
 
+static regset allregset, regsets[MAXMCREGFILES], allscratchregs;
 typedef struct RegAlloc {
    Function *fn;
    Arena **arena;
@@ -76,6 +71,25 @@ typedef struct RegAlloc {
        stktop8; /* ditto for 8-byte slot, in 4-byte units */
    bool debug;
 } RegAlloc;
+
+static const int _cls2regfilei[] = {
+   [KI32] = 1, [KI64] = 1, [KPTR] = 1,
+   [KF32] = 2, [KF64] = 2
+};
+static const int regfile2cls[] = {KPTR, KF64};
+#define cls2regfilei(x) (_cls2regfilei[x]-1)
+static inline const MCRegFile *
+cls2regfile(enum irclass k) {
+   int i = _cls2regfilei[k];
+   assert(i);
+   return &mctarg->rf[i-1];
+}
+static int reg2regfile(int reg) {
+   for (int i = 0; i < mctarg->nrf; ++i)
+      if ((uint)(reg - mctarg->rf[i].r0) < mctarg->rf[i].n)
+         return i;
+   assert(0);
+}
 
 #define stkslotref(fn, off) mkref(RSTACK, (fn)->stksiz + (off))
 
@@ -121,7 +135,7 @@ emitmove(Function *fn, enum irclass k, Alloc dst, Alloc src, Block *blk, int cur
       if (dst.t == AREG)
          reg = dst.a;
       else
-         reg = kisint(k) ? mctarg->gprscratch : mctarg->fprscratch;
+         reg = cls2regfile(k)->scratch;
       mv.reg = reg+1;
       mv.l = stkslotref(fn, src.a*4);
       insertinstr(blk, curi++, mv);
@@ -173,7 +187,7 @@ pmrec(PMState *pms, int i, Block *blk, int curi, enum irclass *kwide) {
          else
             stk = pm->src, reg = pm->dst;
          assert(reg.t == AREG && stk.t == ASTACK);
-         regtmp = areg(kisint(k) ? mctarg->gprscratch : mctarg->fprscratch);
+         regtmp = areg(cls2regfile(k)->scratch);
          emitmove(pms->fn, k, regtmp, stk, blk, curi++);
          insertinstr(blk, curi++,
                (Instr){Oswap, k, .f=INSKEEP,
@@ -182,7 +196,8 @@ pmrec(PMState *pms, int i, Block *blk, int curi, enum irclass *kwide) {
       } else { /* stack-stack.. */
          /* FIXME using scratch gpr and fpr for this is hackish */
          assert(pm->src.t == ASTACK && pm->dst.t == ASTACK);
-         int r1 = mctarg->gprscratch, r2 = mctarg->fprscratch;
+         assert(mctarg->nrf >= 2);
+         int r1 = mctarg->rf[0].scratch, r2 = mctarg->rf[1].scratch;
          enum irclass k1 = siz2intcls[cls2siz[k]], k2 = KF32 + (cls2siz[k] == 8);
          emitmove(pms->fn, k1, areg(r1), pm->src, blk, curi++);
          emitmove(pms->fn, k2, areg(r2), pm->dst, blk, curi++);
@@ -405,7 +420,7 @@ addrange(RegAlloc *ra, int t, Range new, int reghint) {
       ra->inters = it;
       ++ra->intercount;
       it->rhint = reghint;
-      it->fpr = kisflt(insrescls(instrtab[t]));
+      it->rf = cls2regfilei(insrescls(instrtab[t]));
       pushrange(it, new);
       return;
    }
@@ -612,7 +627,7 @@ buildintervals(RegAlloc *ra) {
                continue;
          } else if (ins->op == Ocall) {
             IRCall *call = &calltab.p[ins->r.i];
-            regset rclob = (gpregset | fpregset) &~ (mctarg->rglob | mctarg->rcallee);
+            regset rclob = allregset &~ (mctarg->rglob | mctarg->rcallee);
             ra->fn->isleaf = 0;
 
             for (int i = 0; i < 2; ++i) {
@@ -773,7 +788,7 @@ sortintervals(Interval *head, size_t n) {
 #define interval2temp(it) (int)(it - ra->intertab)
 
 typedef struct {
-   Interval *actives[2], *inactives[2]; /* gpr set and fpr set */
+   Interval *actives[MAXMCREGFILES], *inactives[MAXMCREGFILES];
    Interval **active, **inactive;
    regset freeregs;
    Interval *current;
@@ -795,13 +810,13 @@ linearscan(RegAlloc *ra) {
 
    /* LINEAR SCAN */
    LinearScan s = {
-      .freeregs = (gpregset | fpregset) &~ (mctarg->rglob | (1ull<<mctarg->gprscratch) | (1ull<<mctarg->fprscratch))
+      .freeregs = allregset &~ (mctarg->rglob | allscratchregs)
    };
    for (Interval *current = unhandled, *unext; current; current = unext) {
       unext = current->next;
       s.pos = intervalbeg(s.current = current);
-      s.active = &s.actives[current->fpr];
-      s.inactive = &s.inactives[current->fpr];
+      s.active = &s.actives[current->rf];
+      s.inactive = &s.inactives[current->rf];
       /* Expire old intervals */
       expire(ra, &s);
 
@@ -894,7 +909,7 @@ expire(RegAlloc *ra, LinearScan *s) {
 static regset
 findavailregs(RegAlloc *ra, LinearScan *s, regset *out_fixexcl) {
    Interval *current = s->current;
-   regset avail = s->freeregs & (current->fpr ? fpregset : gpregset),
+   regset avail = s->freeregs & regsets[current->rf],
           fixexcl = 0, excl = 0;
    Instr *ins = s->ins;
    int pos = s->pos;
@@ -1153,11 +1168,11 @@ devirt(RegAlloc *ra, Block *blk) {
             } else if (alloc->t == ASTACK) {
                /* ref was spilled, gen load to scratch register and use it */
                Instr ld = {.cls = insrescls(instrtab[r->i])};
-               int reg = kisint(ld.cls) ? mctarg->gprscratch : mctarg->fprscratch;
+               int reg = cls2regfile(ld.cls)->scratch;
                bool dosave = 0;
                /* pick scratch register, or any register that doesn't conflict with this instr's srcs/dst */
                if (nspill > 0) {
-                  regset avail = (kisflt(ld.cls) ? fpregset : gpregset) &~ mctarg->rglob;
+                  regset avail = regsets[cls2regfilei(ld.cls)] &~ mctarg->rglob;
                   if (ins->reg) rsclr(&avail, ins->reg-1);
                   for (int j = 0; j < nargref; ++j) {
                      Interval *it;
@@ -1175,7 +1190,7 @@ devirt(RegAlloc *ra, Block *blk) {
                      dosave = 1;
                      if (!spillsave[nspill-1].t)
                         spillsave[nspill-1] = allocstk(ra, KI64);
-                     emitmove(fn, isgpr(reg) ? KPTR : KF64, spillsave[nspill-1], areg(reg), blk, curi++);
+                     emitmove(fn, regfile2cls[reg2regfile(reg)], spillsave[nspill-1], areg(reg), blk, curi++);
                   }
                }
                ld.reg = reg+1;
@@ -1184,7 +1199,7 @@ devirt(RegAlloc *ra, Block *blk) {
                insertinstr(blk, curi++, ld);
                *r = mkref(RREG, reg);
                if (nspill > 0 && dosave) {
-                  emitmove(fn, isgpr(reg) ? KPTR : KF64, areg(reg), spillsave[nspill-1], blk, curi+1);
+                  emitmove(fn, regfile2cls[reg2regfile(reg)], areg(reg), spillsave[nspill-1], blk, curi+1);
                }
                ++nspill;
             } else if ((tr = instrtab[r->i].reg)) {
@@ -1212,9 +1227,9 @@ devirt(RegAlloc *ra, Block *blk) {
             ins->l = stkslotref(fn, alloc->a*4);
          } else {
             bool dosave = 0;
-            int reg = kisint(insrescls(*ins)) ? mctarg->gprscratch : mctarg->fprscratch;
+            int reg = cls2regfile(insrescls(*ins))->scratch;
             if (nspill > 0) {
-               regset avail = (kisflt(cls) ? fpregset : gpregset) &~ mctarg->rglob;
+               regset avail = regsets[cls2regfilei(cls)] &~ mctarg->rglob;
                for (int j = 0; j < nargref; ++j) {
                   if (argref[j]->t == RREG) rsclr(&avail, argref[j]->i);
                }
@@ -1226,7 +1241,7 @@ devirt(RegAlloc *ra, Block *blk) {
                   dosave = 1;
                   if (!spillsave[nspill-1].t)
                      spillsave[nspill-1] = allocstk(ra, KI64);
-                  emitmove(fn, isgpr(reg) ? KPTR : KF64, spillsave[nspill-1], areg(reg), blk, curi++);
+                  emitmove(fn, regfile2cls[reg2regfile(reg)], spillsave[nspill-1], areg(reg), blk, curi++);
                   curi0 = curi;
                }
             }
@@ -1234,7 +1249,7 @@ devirt(RegAlloc *ra, Block *blk) {
             insertinstr(blk, ++curi,
                   mkinstr2(store, 0, stkslotref(fn, alloc->a*4), mkref(RREG, reg)));
             if (nspill > 0 && dosave) {
-               emitmove(fn, isgpr(reg) ? KPTR : KF64, areg(reg),
+               emitmove(fn, regfile2cls[reg2regfile(reg)], areg(reg),
                      spillsave[nspill-1], blk, ++curi);
             }
          }
@@ -1262,7 +1277,7 @@ devirt(RegAlloc *ra, Block *blk) {
       }
       if (!ins->reg && in_range(ins->op, Oloads8, Oloadf64)) {
          assert(ins->f&INSKEEP);
-         ins->reg = kisint(ins->cls) ? mctarg->gprscratch+1 : mctarg->fprscratch+1;
+         ins->reg = cls2regfile(ins->cls)->scratch + 1;
       }
    }
    if (allnops) vfree(&blk->ins);
@@ -1276,7 +1291,7 @@ devirt(RegAlloc *ra, Block *blk) {
          Ref *callee = &blk->jmp.arg[0];
          *callee = lastins->l;
          if (callee->t == RREG && rstest(mctarg->rcallee, callee->i)) {
-            Ref scratch = mkref(RREG, mctarg->gprscratch);
+            Ref scratch = mkref(RREG, cls2regfile(KPTR)->scratch);
             lastins->op = Omove, lastins->cls = KPTR,
             lastins->l = scratch, lastins->r = *callee;
             *callee = scratch;
@@ -1353,7 +1368,7 @@ spillopt(RegAlloc *ra, Block *blk, SpillCache *s) {
          s->regslot[reg] = -1;
       }
       if (ins->op == Ocall || ins->op == Ocall2r) {
-         regset rclob = (gpregset | fpregset) &~ (mctarg->rglob | mctarg->rcallee);
+         regset rclob = allregset &~ (mctarg->rglob | mctarg->rcallee);
          for (int r = 0; r < MAXREGS; ++r)
             if (rstest(rclob, r)) {
                if (s->regslot[r] >= 0) s->slotreg[s->regslot[r]] = -1;
@@ -1455,12 +1470,12 @@ regalloc(Function *fn) {
    Block *blk, *last;
 
    /* setup */
-   if (!fpregset || !gpregset) {
-      for (int r = 0; r < MAXREGS; ++r) {
-         if (isfpr(r))
-            rsset(&fpregset, r);
-         else if (isgpr(r))
-            rsset(&gpregset, r);
+   if (!allregset) {
+      for (int f = 0; f < mctarg->nrf; ++f) {
+         for (int r = mctarg->rf[f].r0, n = mctarg->rf[f].n; n-->0; ++r)
+            regsets[f] |= BIT(r);
+         allregset |= regsets[f];
+         allscratchregs |= BIT(mctarg->rf[f].scratch);
       }
    }
    fn->regusage = 0;

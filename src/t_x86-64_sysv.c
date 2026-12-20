@@ -299,11 +299,10 @@ static const char x86_64_rnames[][6] = {
 };
 
 MCTarg t_x86_64_sysv = {
-   .gpr0 = RAX, .ngpr = R15 - RAX + 1,
-   .gprscratch = R11, .fprscratch = XMM15,
-   .fpr0 = XMM0, .nfpr = XMM15 - XMM0 + 1,
-   .rcallee = 1<<RBX | 1<<R12 | 1<<R13 | 1<<R14 | 1<<R15,
-   .rglob = 1<<RSP | 1<<RBP,
+   .rf = {{RAX, 16, R11}, {XMM0, 16, XMM15}},
+   .nrf = 2,
+   .rcallee = BIT(RBX) | BIT(R12) | BIT(R13) | BIT(R14) | BIT(R15),
+   .rglob = BIT(RSP) | BIT(RBP),
    .rnames = x86_64_rnames,
    .objkind = OBJELF,
    .abiret = abiret,

@@ -917,13 +917,13 @@ emitinstr(uchar **pcode, Function *fn, Block *blk, int curi, Instr *ins) {
       break;
    case Oswap:
       o1 = ref2oper(ins->l), o2 = ref2oper(ins->r);
-      if (kisflt(ins->cls) && ins->l.i != mctarg->fprscratch && ins->r.i != mctarg->fprscratch) {
-         dst = reg2oper(mctarg->fprscratch);
+      if (kisflt(ins->cls) && ins->l.i != mctarg->rf[1].scratch && ins->r.i != mctarg->rf[1].scratch) {
+         dst = reg2oper(mctarg->rf[1].scratch);
          Xfmov(pcode, cls, dst, o1);
          Xfmov(pcode, cls, o1, o2);
          Xfmov(pcode, cls, o2, dst);
-      } else if (ins->l.i != mctarg->gprscratch && ins->r.i != mctarg->gprscratch) {
-         dst = reg2oper(mctarg->gprscratch);
+      } else if (ins->l.i != mctarg->rf[0].scratch && ins->r.i != mctarg->rf[0].scratch) {
+         dst = reg2oper(mctarg->rf[0].scratch);
          Xorr(pcode, cls, dst, REGZR, o1);
          Xorr(pcode, cls, o1, REGZR, o2);
          Xorr(pcode, cls, o2, REGZR, dst);
