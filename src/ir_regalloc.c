@@ -1430,6 +1430,7 @@ fini(RegAlloc *ra) {
                 *   NOP
                 *   ret/trap
                 */
+               delpred(blk, p);
                assert(p->s1 == blk);
                p->jmp.t = blk->jmp.t;
                p->s1 = NULL;

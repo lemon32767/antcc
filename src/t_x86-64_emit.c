@@ -647,7 +647,7 @@ DEFINSTR2(Xsubf,
    {4, PFPR, PMEM, O("\xF3\x0F\x5C"), EN_RM}, /* SUBSS xmm, m32 */
    {8, PFPR, PMEM, O("\xF2\x0F\x5C"), EN_RM}, /* SUBSD xmm, m64 */
    {16, PFST0, PFST, O("\xD8\xE0"), EN_O}, /* FSUB st(0), st(i) */
-   {16, PFST, PFST0, O("\xDC\xE0"), EN_O}, /* FSUB st(i), st(0) */
+   {16, PFST, PFST0, O("\xDC\xE8"), EN_O}, /* FSUB st(i), st(0) */
 )
 DEFINSTR2M(Xsubm,
    {4|8, PMEM, PGPR, O("\x29"), EN_MR},           /* SUB mem, reg */
@@ -673,7 +673,7 @@ DEFINSTR2(Xdivf,
    {4, PFPR, PMEM, O("\xF3\x0F\x5E"), EN_RM}, /* DIVSS xmm, m32 */
    {8, PFPR, PMEM, O("\xF2\x0F\x5E"), EN_RM}, /* DIVSD xmm, m64 */
    {16, PFST0, PFST, O("\xD8\xF0"), EN_O}, /* FDIV st(0), st(i) */
-   {16, PFST, PFST0, O("\xDC\xF0"), EN_O}, /* FDIV st(i), st(0) */
+   {16, PFST, PFST0, O("\xDC\xF8"), EN_O}, /* FDIV st(i), st(0) */
 )
 DEFINSTR2(Xand,
    {4|8, PGPR, PGPR, O("\x23"), EN_RR},           /* AND r32/64, r32/64 */
@@ -805,7 +805,8 @@ DEFINSTR2(Xcvttsd2si,
    {-1,  PGPR, PMEM, O("\xF2\x0F\x2C"), EN_RM}, /* CVTTSD2SI r32/64, m32 */
 )
 DEFINSTR1(Xneg,
-   {4|8, PGPR, 0, O("\xF7"), EN_R, .ext=3} /* NEG r32/64 */
+   {4|8, PGPR, 0, O("\xF7"), EN_R, .ext=3}, /* NEG r32/64 */
+   {16, PFST0, 0, O("\xD9\xE0"), EN_O}, /* FCHS st(0) */
 )
 DEFINSTR1M(Xnegm,
    {4|8, PMEM, 0, O("\xF7"), EN_M, .ext=3},     /* NEG m32/64 */
@@ -1652,6 +1653,10 @@ x86_64_emit(Function *fn) {
 }
 
 /** x87 stackifer **/
+/* allocate fpu pseudo regs to physical stack slots and use the explicit
+ * stackful instructions. currently, makes no attempt to resolve conflicting
+ * mappings at control-flow edges, spills when fpu state cannot be trivially
+ * forwarded */
 
 typedef struct {
    int spill0, nspill;
@@ -1771,20 +1776,15 @@ spill(Function *fn, Block *blk, int *curi, FPSt *fpu) {
 
 typedef struct {
    Arena **arena;
-   struct bq {
-      struct bq *next;
-      Block *blk;
-      FPSt fpu;
-   } *head, **tail, *freelist;
+   struct bqn { struct bqn *next; Block *blk; FPSt fpu; } *head, **tail, *freelist;
 } BQueue;
-
 static void
 benqueue(BQueue *q, Block *blk, FPSt fpu) {
    if (wasvisited(blk)) return;
    markvisited(blk);
-   struct bq *n;
+   struct bqn *n;
    if (q->freelist) n = q->freelist, q->freelist = q->freelist->next;
-   else n = anew(q->arena, struct bq);
+   else n = anew(q->arena, struct bqn);
    n->next = NULL;
    n->blk = blk, n->fpu = fpu;
    if (q->tail) *q->tail = n;
@@ -1793,7 +1793,7 @@ benqueue(BQueue *q, Block *blk, FPSt fpu) {
 }
 static Block *
 bdequeue(BQueue *q, FPSt *fpu) {
-   struct bq *hd = q->head;
+   struct bqn *hd = q->head;
    if (!hd) return NULL;
    Block *b = hd->blk;
    *fpu = hd->fpu;
@@ -1814,12 +1814,20 @@ x87stackify(Function *fn) {
       int i, t;
       for (i = 0; i < blk->ins.n; ++i) {
          Instr *ins = &instrtab[t = blk->ins.p[i]];
-         if (ins->cls != KF80 && ins->op != Ostoref80) continue;
+         if (ins->cls != KF80 && ins->op != Ostoref80 && ins->op != Ocall) continue;
          int dst = ins->reg-1-FP0, src1 = ins->l.i-FP0, src2 = ins->r.i-FP0;
          pfmt("after %s ", opnames[ins->op]);
          switch (ins->op) {
-         case Onop: break;
          default: assert(0);
+         case Onop: break;
+         case Ocall:
+            /* empty stack before call */
+            while (fpu->n > 0) fkill(fn, blk, &i, fpu, *fpu->top);
+            IRCall *call = &calltab.p[ins->r.i];
+            /* register the returned ABI fpu stack values */
+            if (call->abiret[1].reg == FP1) *--fpu->top = 1, ++fpu->n;
+            if (call->abiret[0].reg == FP0) *--fpu->top = 0, ++fpu->n;
+            break;
          case Omove:
             dst = src1, src1 = src2, ins->l.t = RREG;
             /* fallthru */
@@ -1838,20 +1846,31 @@ x87stackify(Function *fn) {
          case Oswap:
             bringtotop(fn, blk, &i, fpu, src1);
             bringtotop(fn, blk, &i, fpu, src2);
-            /* fxch st(0), st(1) */
+            /* fxch st(0), st(k) */
             ins->l = stR(0), ins->r = stR(1);
             break;
-         case Oneg: assert(ins->l.t == RREG);
+         case Oneg: assert(ins->l.t == RREG && dst == src1);
             bringtotop(fn, blk, &i, fpu, src1);
-            ins->l.i = FP0;
+            ins->reg = (ins->l.i = FP0) + 1;
             break;
          case Oloadf80:
             fkill(fn, blk, &i, fpu, dst);
             ins->op = O_fld, ins->reg = 0;
             *--fpu->top = dst, ++fpu->n;
             break;
+         case Ostoref80:
+            assert(ins->r.t == RREG);
+            if (fpu->n < 8) {
+               insertinstr(blk, i++, mkinstr1(O_fld, KF80, stR(reg2stk(fn, blk, &i, fpu, src2, 0))));
+               ins->op = O_fstp, ins->cls = KF80, ins->r = NOREF;
+            } else {
+               bringtotop(fn, blk, &i, fpu, src2);
+               ins->op = O_fstp, ins->cls = KF80, ins->r = NOREF;
+               insertinstr(blk, ++i, mkinstr1(O_fld, KF80, ins->l));
+            }
+            break;
          case Oadd: case Omul: case Osub: case Odiv:
-            assert(ins->l.t == RREG);
+            assert(ins->l.t == RREG && dst == src1);
             if (ins->r.t == RREG) {
                int rr = reg2stk(fn, blk, &i, fpu, src2, 0);
                if (rr == 0 && islive(fpu, src1) == 1) {
@@ -1873,19 +1892,41 @@ x87stackify(Function *fn) {
       }
       if ((blk->s1 && blk->s1->npred > 1) || (blk->s2 && blk->s2->npred > 1)) {
          spill(fn, blk, &i, fpu);
-      } else if (blk->jmp.t == Jret && fn->abiret->reg == FP0) {
+      } else if (blk->jmp.t == Jret) {
+         /* adjust stack to honor ABI */
          Ref *a = blk->jmp.arg;
+         int nrettop = fn->abiret->reg == FP0 ? fn->nabiret : 0, /* where the stack top must be at ret */
+             nhaveret = !!a[0].bits + !!a[1].bits; /* no. fpu values that this block actually returns */
          int r0 = a[0].i-FP0, r1 = r0;
-         assert(a[0].t == RREG);
-         if (fn->nabiret > 1) {
-            assert(fn->nabiret == 2);
+         if (nhaveret > 1) {
+            assert(nhaveret == 2);
             assert(a[1].t == RREG);
             r1 = a[1].i-FP0; 
-         } else assert(fn->nabiret == 1);
-         fkillexcept(fn, blk, &i, fpu, r0, r1);
-         if (fn->nabiret > 1) bringtotop(fn, blk, &i, fpu, r1);
-         bringtotop(fn, blk, &i, fpu, r0);
-         blk->jmp.arg[0].bits = blk->jmp.arg[1].bits = 0;
+         }
+         //pfmt("at ret should have %d\n", nrettop);
+         if (nhaveret && nrettop) {
+            assert(a[0].t == RREG);
+            fkillexcept(fn, blk, &i, fpu, r0, r1);
+            if (nhaveret > 1) bringtotop(fn, blk, &i, fpu, r1);
+            else if (nrettop > nhaveret) {
+               assert(nrettop == 2 && nhaveret == 1);
+               insertinstr(blk, i++, mkinstr1(O_fld, KF80, ZEROREF));
+               ++fpu->n, *--fpu->top = 255;
+            }
+            bringtotop(fn, blk, &i, fpu, r0);
+            blk->jmp.arg[0].bits = blk->jmp.arg[1].bits = 0;
+            assert(fpu->n == nrettop);
+         } else {
+            while (fpu->n < nrettop) {
+               insertinstr(blk, i++, mkinstr1(O_fld, KF80, ZEROREF));
+               ++fpu->n, *--fpu->top = 255;
+            }
+            while (fpu->n > nrettop) {
+               insertinstr(blk, i++, mkinstr1(O_fstp, KF80, stR(0)));
+               ++fpu->top, --fpu->n;
+            }
+         }
+         assert(!blk->s1);
       }
       if (blk->s1) benqueue(&queue, blk->s1, *fpu);
       if (blk->s2) benqueue(&queue, blk->s2, *fpu);
