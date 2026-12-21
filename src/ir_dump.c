@@ -73,7 +73,7 @@ pridat(const IRDat *dat) {
 }
 
 const char *clsname[] = {
-   "?", "i32", "i64", "ptr", "f32", "f64", "i8", "i16"
+   "?", "i32", "i64", "ptr", "f32", "f64", "f80", "i8", "i16"
 };
 
 static int

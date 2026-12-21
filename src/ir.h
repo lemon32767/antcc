@@ -7,11 +7,12 @@ enum irclass {
    KXXX,
    KI32, KI64, KPTR,
    KF32, KF64,
+   KF80, /* x87 80-bit extended float */
    KMI8, KMI16, /* pseudo for x86 mem args */
 };
 
 #define kisint(k) in_range((k), KI32, KPTR)
-#define kisflt(k) in_range((k), KF32, KF64)
+#define kisflt(k) in_range((k), KF32, KF80)
 
 typedef struct IRDat {
    uchar align;
@@ -103,12 +104,12 @@ enum op {
 #define oiscmp(o) in_range(o, Oequ, Ougte)
 #define oisarith(o) in_range(o, Oneg, Ougte)
 #define oisalloca(o) in_range(o, Oalloca1, Oalloca16)
-#define oisstore(o) in_range(o, Ostorei8, Ostoref64)
-#define oisload(o) in_range(o, Oloads8, Oloadf64)
-#define oisloadstore(o) in_range(o, Oloads8, Ostoref64)
+#define oisstore(o) in_range(o, Ostorei8, Ostoref80)
+#define oisload(o) in_range(o, Oloads8, Oloadf80)
+#define oisloadstore(o) in_range(o, Oloads8, Ostoref80)
 extern const uchar _loadstoreszcls[];
 extern const uchar _load2ext[];
-#define loadstoresz(o) (_loadstoreszcls[(o) - Oloads8] & 0xF)
+#define loadstoresz(o) (1 << (_loadstoreszcls[(o) - Oloads8] & 0xF))
 #define loadstorecls(o) (_loadstoreszcls[(o) - Oloads8] >> 4)
 #define load2ext(o) (_load2ext[(o) - Oloads8])
 extern const char *opnames[];

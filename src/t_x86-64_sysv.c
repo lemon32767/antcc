@@ -12,6 +12,7 @@ clsscalar(uchar cls[2], uint off, Type ty) {
    enum irclass k = type2cls[scalartypet(ty)];
    uchar *fcls = &cls[off/8];
    if (isflt(ty)) { /* SSE */
+      assert(k != KF80); /* handled in classify */
       if (!*fcls || (*fcls == KF32 && k > *fcls))
          *fcls = k;
    } else { /* INTEGER */
@@ -64,6 +65,8 @@ classify(uchar cls[2], const TypeData *td, uint off) {
          if (isincomplete(fld->t)) continue;
          if (!classifyarr(cls, fld->t, off + fld->off))
             return cls[0] = cls[1] = 0;
+      } else if (isflt(fld->t) && type2cls[scalartypet(fld->t)] == KF80) { /* X87 -> MEMORY */
+         return 0;
       } else {
          clsscalar(cls, fld->off + off, fld->t);
       }
@@ -77,7 +80,11 @@ abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType t
    enum { NINT = countof(intregs), NFLT = 8 };
 
    if (!typ.isagg) {
-      if (kisflt(cls[0] = typ.cls) && *nf < NFLT) {
+      if (typ.cls == KF80) { /* X87 -> MEMORY */
+         r[0] = *ns;
+         *ns += 16;
+         return 0;
+      } else if (kisflt(cls[0] = typ.cls) && *nf < NFLT) {
          r[0] = XMM0 + (*nf)++;
       } else if (kisint(cls[0]) && *ni < NINT) {
          r[0] = intregs[(*ni)++];
@@ -118,7 +125,8 @@ abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType t
 static int
 abiret(int r[2], uchar cls[2], uchar *r2off, int *ni, IRType typ) {
    if (!typ.isagg) {
-      r[0] = kisflt(cls[0] = typ.cls) ? XMM0 : RAX;
+      if ((cls[0] = typ.cls) == KF80) *r = FP0;
+      else *r = kisflt(typ.cls) ? XMM0 : RAX;
       return 1;
    }
 
@@ -299,8 +307,8 @@ static const char x86_64_rnames[][6] = {
 };
 
 MCTarg t_x86_64_sysv = {
-   .rf = {{RAX, 16, R11}, {XMM0, 16, XMM15}},
-   .nrf = 2,
+   .rf = {{RAX, 16, R11}, {XMM0, 16, XMM15}, {FP0, 8, FP7}},
+   .nrf = 3,
    .rcallee = BIT(RBX) | BIT(R12) | BIT(R13) | BIT(R14) | BIT(R15),
    .rglob = BIT(RSP) | BIT(RBP),
    .rnames = x86_64_rnames,

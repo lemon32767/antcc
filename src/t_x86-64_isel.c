@@ -100,6 +100,7 @@ Begin:
             /* in this case we can use movabs */
             return;
          else if (!docopy || kisflt(con->cls)) {
+            assert(con->cls != KF80);
             if (con->cls != KF32) {
                wr64le(data, con->i);
                ctype = mktype(con->cls == KF64 ? TYDOUBLE : TYVLONG);
@@ -432,7 +433,7 @@ static void
 tryfusememwrite(Block *blk, Instr *store, int *curi) {
    assert(oisstore(store->op));
    Ref ptr = store->l, val = store->r, temp;
-   if (val.t != RTMP) return;
+   if (val.t != RTMP || store->op == Ostoref80) return;
    if (!issingleuse(val.i)) return;
    Instr *oper = NULL, *load = NULL;
    /* look for pattern like
@@ -603,7 +604,7 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
          rswap(ins->l, ins->r);
       goto ALU;
    case Oneg:
-      if (kisflt(ins->cls)) {
+      if (in_range(ins->cls, KF32, KF64)) {
          /* flip sign bit with XORPS/D */
          static const u64int sd[2] = {0x8000000000000000,0x8000000000000000};
          static const uint sf[4] = {0x80000000,80000000,0x80000000,80000000};
@@ -631,21 +632,25 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
       break;
    case Oloads8: case Oloadu8: case Oloads16: case Oloadu16:
    case Oloads32: case Oloadu32: case Oloadi64: case Oloadf32: case Oloadf64:
+   case Oloadf80:
       loadstoreaddr(blk, &ins->l, curi);
       break;
-   case Ostoref32: case Ostoref64:
+   case Ostoref32: case Ostoref64: case Ostoref80:
       if (isfltcon(ins->r)) {
          /* for storing float constants, use the integer store instrs since they can
           * have immediate operands */
-         if (concls(ins->r) == KF64) {
-            s64int pun = intconval(ins->r);
-            ins->r = mkintcon(KI64, pun);
-         } else {
-            union { float f; int i; } pun = { contab.p[ins->r.i].fs };
-            ins->r = mkintcon(KI32, pun.i);
+         switch (concls(ins->r)) {
+         case KF64:
+            ins->r = mkintcon(KI64, intconval(ins->r));
+            break;
+         case KF32:
+            ins->r = mkintcon(KI32, ((union{float f;int i;}){contab.p[ins->r.i].fs}).i);
+            break;
+         default: assert(0);
          }
          ins->op = op = Ostorei32 + (op - Ostoref32);
       } else if (isnumcon(ins->r)) {
+         assert(op != Ostoref80);
          ins->op = op = Ostorei32 + (op - Ostoref32);
       }
       /* fallthru */
@@ -746,6 +751,20 @@ seljmp(Function *fn, Block *blk) {
    } else if (blk->jmp.t == Jret) {
       if (blk->jmp.arg[0].bits) {
          int curi;
+         if (fn->abiret[0].ty.cls == KF80) {
+            /* for x87, regalloc uses pseudo regs; emit's x87stackifier ensures the ret args
+             * go in st(0), st(1). just ensure it is in any pseudoregister */
+            for (int i = 0; i < fn->nabiret; ++i) {
+               Ref *arg = &blk->jmp.arg[i];
+               if (arg->t != RTMP) {
+                  *arg = insertinstr(blk, blk->ins.n, mkinstr1(Ocopy, KF80, *arg));
+                  curi = blk->ins.n-1;
+                  Instr *ins = &instrtab[arg->i];
+                  fixarg(&ins->r, ins, blk, &curi);
+               }
+            }
+            return;
+         }
          Ref r = mkref(RREG, fn->abiret[0].reg);
          Instr *ins = &instrtab[insertinstr(blk, blk->ins.n, mkinstr2(Omove, fn->abiret[0].ty.cls, r, blk->jmp.arg[0])).i];
          curi = blk->ins.n-1;

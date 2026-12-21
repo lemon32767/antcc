@@ -73,10 +73,11 @@ typedef struct RegAlloc {
 } RegAlloc;
 
 static const int _cls2regfilei[] = {
-   [KI32] = 1, [KI64] = 1, [KPTR] = 1,
-   [KF32] = 2, [KF64] = 2
+   [KI32]=1, [KI64]=1, [KPTR]=1,
+   [KF32]=2, [KF64]=2,
+   [KF80]=3,
 };
-static const int regfile2cls[] = {KPTR, KF64};
+static const int regfile2cls[] = {KPTR, KF64, KF80};
 #define cls2regfilei(x) (_cls2regfilei[x]-1)
 static inline const MCRegFile *
 cls2regfile(enum irclass k) {
@@ -805,7 +806,6 @@ static void
 linearscan(RegAlloc *ra) {
    if (!ra->intercount) return;
 
-   /* sort intervals */
    Interval *unhandled = sortintervals(ra->inters, ra->intercount);
 
    /* LINEAR SCAN */
@@ -1278,6 +1278,12 @@ devirt(RegAlloc *ra, Block *blk) {
       if (!ins->reg && in_range(ins->op, Oloads8, Oloadf64)) {
          assert(ins->f&INSKEEP);
          ins->reg = cls2regfile(ins->cls)->scratch + 1;
+      }
+   }
+   if (blk->jmp.t) {
+      for (Ref *a = blk->jmp.arg, *aend = a + fn->nabiret; a != aend; ++a) {
+         if (a->t == RTMP && instrtab[a->i].reg)
+            *a = mkref(RREG, instrtab[a->i].reg-1);
       }
    }
    if (allnops) vfree(&blk->ins);

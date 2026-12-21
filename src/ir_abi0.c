@@ -72,13 +72,7 @@ copyparam(Function *fn, int *curi, int param, ABIArg abi) {
       enum op ld;
       par.cls = KPTR;
       if (abi.ty.cls == KPTR) abi.ty.cls = siz2intcls[cls2siz[abi.ty.cls]];
-      switch (abi.ty.cls) {
-      default: assert(0);
-      case KI32: ld = Oloads32; break;
-      case KI64: ld = Oloadi64; break;
-      case KF32: ld = Oloadf32; break;
-      case KF64: ld = Oloadf64; break;
-      }
+      ld = cls2load[abi.ty.cls];
       return mkinstr1(ld, abi.ty.cls, insertinstr(fn->entry, (*curi)++, par));
    } else { /* aggregate in stack */
       par.cls = KPTR;

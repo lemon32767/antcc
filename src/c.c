@@ -3838,17 +3838,17 @@ expraddr(Function *fn, const Expr *ex) {
 
 Ref
 genload(Function *fn, Type t, Ref ref, bool volatyl) {
-   Instr ins = {0};
-
    assert(isscalar(t));
-   ins.cls = type2cls[scalartypet(t)];
+   Instr ins = {.cls = type2cls[scalartypet(t)]};
    assert(ins.cls);
-   switch (typesize(t)) {
+   if (isint(t)) switch (typesize(t)) {
    case 1: ins.op = issigned(t) ? Oloads8 : Oloadu8; break;
    case 2: ins.op = issigned(t) ? Oloads16 : Oloadu16; break;
-   case 4: ins.op = isflt(t) ? Oloadf32 : issigned(t) ? Oloads32 : Oloadu32; break;
-   case 8: ins.op = isflt(t) ? Oloadf64 : Oloadi64; break;
+   case 4: ins.op = issigned(t) ? Oloads32 : Oloadu32; break;
+   case 8: ins.op = Oloadi64; break;
    default: assert(0);
+   } else {
+      ins.op = cls2load[ins.cls];
    }
    ins.l = ref;
    ins.f = INSVOLATILE &- volatyl;
@@ -3863,9 +3863,7 @@ genstore(Function *fn, Type t, Ref ptr, Ref val, bool volatyl) {
    switch (typesize(t)) {
    case 1: ins.op = Ostorei8; break;
    case 2: ins.op = Ostorei16; break;
-   case 4: ins.op = isflt(t) ? Ostoref32 : Ostorei32; break;
-   case 8: ins.op = isflt(t) ? Ostoref64 : Ostorei64; break;
-   default: assert(0);
+   default: ins.op = cls2store[type2cls[scalartypet(t)]]; break;
    }
    ins.l = ptr;
    ins.r = val;

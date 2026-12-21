@@ -4,27 +4,28 @@
 
 uchar type2cls[NTYPETAG];
 uchar cls2siz[] = {
-   [KI32] = 4, [KI64] = 8, [KF32] = 4, [KF64] = 8,
+   [KI32] = 4, [KI64] = 8, [KF32] = 4, [KF64] = 8, [KF80] = 16,
    [KMI8] = 1, [KMI16] = 2
 };
 uchar cls2load[] = {
-   [KI32] = Oloadu32, [KI64] = Oloadi64,
-   [KF32] = Oloadf32, [KF64] = Oloadf64, [KPTR] = -1
+   [KI32] = Oloadu32, [KI64] = Oloadi64, [KPTR] = -1,
+   [KF32] = Oloadf32, [KF64] = Oloadf64, [KF80] = Oloadf80,
 }, cls2store[] = {
-   [KI32] = Ostorei32, [KI64] = Ostorei64,
-   [KF32] = Ostoref32, [KF64] = Ostoref64, [KPTR] = -1
+   [KI32] = Ostorei32, [KI64] = Ostorei64, [KPTR] = -1,
+   [KF32] = Ostoref32, [KF64] = Ostoref64, [KF80] = Ostoref80,
 };
 const uchar siz2intcls[] = { [1] = KI32, [2] = KI32, [4] = KI32, [8] = KI64 };
 const uchar _loadstoreszcls[] = {
-   [Oloads8  - Oloads8] = 1|KI32<<4, [Oloadu8  - Oloads8] = 1|KI32<<4,
-   [Oloads16 - Oloads8] = 2|KI32<<4, [Oloadu16 - Oloads8] = 2|KI32<<4,
-   [Oloads32 - Oloads8] = 4|KI32<<4, [Oloadu32 - Oloads8] = 4|KI32<<4,
-   [Oloadi64 - Oloads8] = 8|KI64<<4,
-   [Oloadf32 - Oloads8] = 4|KF32<<4,
-   [Oloadf64 - Oloads8] = 8|KF64<<4,
-   [Ostorei8  - Oloads8] = 1|KI32<<4, [Ostorei16 - Oloads8] = 2|KI32<<4,
-   [Ostorei32 - Oloads8] = 4|KI32<<4, [Ostorei64 - Oloads8] = 8|KI64<<4,
-   [Ostoref32 - Oloads8] = 4|KF32<<4, [Ostoref64 - Oloads8] = 8|KF64<<4,
+   [Oloads8  - Oloads8] = 0|KI32<<4, [Oloadu8  - Oloads8] = 0|KI32<<4,
+   [Oloads16 - Oloads8] = 1|KI32<<4, [Oloadu16 - Oloads8] = 1|KI32<<4,
+   [Oloads32 - Oloads8] = 2|KI32<<4, [Oloadu32 - Oloads8] = 2|KI32<<4,
+   [Oloadi64 - Oloads8] = 3|KI64<<4,
+   [Oloadf32 - Oloads8] = 2|KF32<<4, [Oloadf64 - Oloads8] = 3|KF64<<4,
+   [Oloadf80 - Oloads8] = 4|KF80<<4,
+   [Ostorei8  - Oloads8] = 0|KI32<<4, [Ostorei16 - Oloads8] = 1|KI32<<4,
+   [Ostorei32 - Oloads8] = 2|KI32<<4, [Ostorei64 - Oloads8] = 3|KI64<<4,
+   [Ostoref32 - Oloads8] = 2|KF32<<4, [Ostoref64 - Oloads8] = 3|KF64<<4,
+   [Ostoref80 - Oloads8] = 4|KF80<<4,
 };
 const uchar _load2ext[] = {
    [Oloads8  - Oloads8] = Oexts8,  [Oloadu8  - Oloads8] = Oextu8,
@@ -98,7 +99,7 @@ irinit(Function *fn) {
       }
       type2cls[TYFLOAT] = KF32;
       type2cls[TYDOUBLE] = KF64;
-      type2cls[TYLDOUBLE] = KF64;
+      type2cls[TYLDOUBLE] = target.arch == ISx86_64 ? KF80 : KF64;
       type2cls[TYPTR] = KPTR;
       type2cls[TYARRAY] = KPTR;
       cls2siz[KPTR] = targ_primsizes[TYPTR];

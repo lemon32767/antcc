@@ -5,14 +5,14 @@
 extern struct MCTarg t_x86_64_sysv, t_aarch64_aapcs;
 static const struct Targ {
    struct { enum mcarch arch; uint oss, abis; };
-   struct { uchar longsize, vlongsize, ptrsize, valistsize; };
-   struct { uchar longalign, vlongalign, doublealign, ptralign; };
+   struct { uchar longsize, vlongsize, ptrsize, ldoublesize, valistsize; };
+   struct { uchar longalign, vlongalign, doublealign, ldoublealign, ptralign; };
    bool charsigned;
    uchar sizetype, ptrdifftype, wchartype;
    const struct MCTarg *mctarg;
 } targs[] = {
-   { {ISx86_64,  -1, -1}, {8,8,8,24}, {8,8,8,8}, 1, TYULONG, TYLONG, TYINT, &t_x86_64_sysv },
-   { {ISaarch64, -1, -1}, {8,8,8,32}, {8,8,8,8}, 0, TYULONG, TYLONG, TYUINT, &t_aarch64_aapcs },
+   { {ISx86_64,  -1, -1}, {8,8,8,16,24}, {8,8,8,16,8}, 1, TYULONG, TYLONG, TYINT, &t_x86_64_sysv },
+   { {ISaarch64, -1, -1}, {8,8,8, 8,32}, {8,8,8, 8,8}, 0, TYULONG, TYLONG, TYUINT, &t_aarch64_aapcs },
 };
 
 TargTriple target;
@@ -191,17 +191,17 @@ targ_init(const char *starg, const TargTriple *dfault) {
    sizes[TYVOID] = 1; /* for GNU style void pointer arithmetic */
    sizes[TYFLOAT] = 4;
    sizes[TYDOUBLE] = 8;
-   sizes[TYLDOUBLE] = 8;
    memcpy(align, sizes, sizeof targ_primalign);
    sizes[TYULONG] = sizes[TYLONG] = t->longsize;
    sizes[TYUVLONG] = sizes[TYVLONG] = t->vlongsize;
+   sizes[TYLDOUBLE] = t->ldoublesize;
    sizes[TYINT128] = sizes[TYUINT128] = 16;
    sizes[TYPTR] = t->ptrsize;
    align[TYULONG] = align[TYLONG] = t->longalign;
    align[TYUVLONG] = align[TYVLONG] = t->vlongalign;
    align[TYINT128] = align[TYUINT128] = t->vlongalign;
    align[TYDOUBLE] = t->doublealign;
-   align[TYLDOUBLE] = t->doublealign;
+   align[TYLDOUBLE] = t->ldoublealign;
    align[TYPTR] = t->ptralign;
    sizes[TYCOMPLEXF] = sizes[TYFLOAT]*2;
    sizes[TYCOMPLEX] = sizes[TYDOUBLE]*2;
