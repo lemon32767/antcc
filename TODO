@@ -25,7 +25,7 @@ gnu __asm__, constraints, reg vars
 
 BACKEND
 stack lifetimes, alloca reuse
-better TCO
+better TCO. disable TCO with returns_twice callees (setjmp)
 need assembler for gnu asm
 mem2reg structs
 text assembly output? for debug&nice
