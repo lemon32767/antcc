@@ -1272,9 +1272,9 @@ Unary:
       if (!(ty.t = parsenumlit(&num, &tk, 0)))
          error(&tk.span, "bad %s literal %'tk", tk.t == TKNUMLIT ? "number" : "character", &tk);
       if (ty.t == TYFLOAT || ty.t == TYCOMPLEXF) ex.fs = num.f;
-      else if (ty.t == TYLDOUBLE && targ_ldblbits == 80)
+      else if ((ty.t == TYLDOUBLE || ty.t == TYCOMPLEXL) && targ_ldblbits == 80)
          ex.f80 = anewcopy(&cm->exarena, float80, &num.f80);
-      else if (isflt(ty)) ex.fd = num.f;
+      else if (isflt(ty) || iscomplex(ty)) ex.fd = num.f;
       else if (isint(ty)) ex.u = num.i;
       ex.ty.t = ty.t ? ty.t : TYINT;
       break;

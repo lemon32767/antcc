@@ -1280,7 +1280,7 @@ devirt(RegAlloc *ra, Block *blk) {
          ins->reg = cls2regfile(ins->cls)->scratch + 1;
       }
    }
-   if (blk->jmp.t) {
+   if (blk->jmp.t == Jret) {
       for (Ref *a = blk->jmp.arg, *aend = a + fn->nabiret; a != aend; ++a) {
          if (a->t == RTMP && instrtab[a->i].reg)
             *a = mkref(RREG, instrtab[a->i].reg-1);
