@@ -123,11 +123,11 @@ checkins(Function *fn, const Instr *ins) {
    case Ocvtf64s: case Ocvtf64u: checkf2icvt(KF64, k, ins->l); break;
    case Ocvts32f: case Ocvtu32f: checki2fcvt(KI32, k, ins->l); break;
    case Ocvts64f: case Ocvtu64f: checki2fcvt(KI64, k, ins->l); break;
-   case Ocvtf32f64:
+   case Ocvtf32f:
       if (k != KF64 || !clseqlrefcls(KF32, ins->l))
          priclsfail(k, ins->oper, 1);
       break;
-   case Ocvtf64f32:
+   case Ocvtf64f:
       if (k != KF32 || !clseqlrefcls(KF64, ins->l))
          priclsfail(k, ins->oper, 1);
       break;

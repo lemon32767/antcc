@@ -63,6 +63,25 @@ canfusememop(enum op op, enum irclass k) {
    return kisint(k) && (unsigned)op < countof(tab) && tab[op];
 }
 
+static Ref
+xcon2dat(const IRCon *con, bool deref) {
+   uchar data[16];
+   uint ksiz = cls2siz[con->cls];
+   Type ctype;
+   if (ksiz == 8) {
+      wr64le(data, con->i);
+      ctype = mktype(con->cls == KF64 ? TYDOUBLE : TYVLONG);
+   } else if (con->cls == KF32) {
+      union { float f; int i; } pun = { con->fs };
+      wr32le(data, pun.i);
+      ctype = mktype(TYFLOAT);
+   } else if (con->cls == KF80) {
+      f80enc(data, flt80conval(con));
+      ctype = mktype(TYLDOUBLE);
+   } else assert(0);
+   return mkdatref(NULL, ctype, ksiz, /*align*/ksiz, data, ksiz, deref, /*funclocal*/1);
+}
+
 static void
 fixarg(Ref *r, Instr *ins, Block *blk, int *curi) {
    int sh;
@@ -91,28 +110,28 @@ Begin:
             *r = inscopy(blk, curi, con->cls, ZEROREF);
       } else if (con->cls >= KI64) {
          /* float immediates & 64bit immediates are loaded from memory */
-         uchar data[8];
-         uint ksiz = cls2siz[con->cls];
-         Type ctype;
+         if (con->cls == KF80) {
+            /* x87 can take f32/f64 mem args in f80 ops */
+            float80 h = flt80conval(con);
+            double d;
+            if (0&&f80equ(h, fdtof80(d = f80tofd(h)))) { /* lossless narrowing? */
+               con->cls = KF64, con->fd = d;
+               *r = insertinstr(blk, (*curi)++, mkinstr1(Oloadf64, KF80, xcon2dat(con, 0)));
+            } else {
+               *r = insertinstr(blk, (*curi)++, mkinstr1(Oloadf80, KF80, xcon2dat(con, 0)));
+            }
+            return;
+         }
          /* can't use memory arg in rhs if lhs is memory */
          bool docopy = ins && &ins->l != r && (oisstore(ins->op) || ins->l.t == RADDR || ins->l.t == RSTACK);
          if (con->cls <= KPTR && kisint(cls) && (in_range(op, Ocopy, Omove) || op == Ophi))
             /* in this case we can use movabs */
             return;
          else if (!docopy || kisflt(con->cls)) {
-            assert(con->cls != KF80);
-            if (con->cls != KF32) {
-               wr64le(data, con->i);
-               ctype = mktype(con->cls == KF64 ? TYDOUBLE : TYVLONG);
-            } else {
-               union { float f; int i; } pun = { con->fs };
-               wr32le(data, pun.i);
-               ctype = mktype(TYFLOAT);
-            }
-            *r = mkdatref(NULL, ctype, ksiz, /*align*/ksiz, data, ksiz, /*deref*/1 , /*funclocal*/1);
+            *r = xcon2dat(con, 1);
          }
          if (docopy)
-            *r = inscopy(blk, curi, con->cls, *r);
+               *r = inscopy(blk, curi, con->cls, *r);
       } else if (op != Omove && ins && isaddrcon(*r,0) && r == &ins->r) {
          *r = inscopy(blk, curi, KPTR, *r);
       } else if (in_range(op, Odiv, Ourem) && kisint(ins->cls)) {
@@ -680,7 +699,7 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
          ins->op = op = Ocopy;
       }
       /* fallthru */
-   case Ocvtf32f64: case Ocvtf64f32: case Ocvtf32s: case Ocvtf64s: case Ocvts32f: case Ocvts64f:
+   case Ocvtf32f: case Ocvtf64f: case Ocvtf32s: case Ocvtf64s: case Ocvts32f: case Ocvts64f:
    case Ocvtu64f:
    case Oexts8: case Oextu8: case Oexts16: case Oextu16: case Oexts32:
       if (isnumcon(ins->l)) {

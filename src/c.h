@@ -2,6 +2,7 @@
 
 #include "antcc.h"
 #include "c_type.h"
+#include "u_float.h"
 
 enum exprkind {
    EXXX, ENUMLIT, ECMPLXLIT, ESTRLIT, ESYM, ESSYMREF, EVAARG, EINIT, EGETF, ECALL, ECOND,
@@ -40,7 +41,7 @@ struct Expr {
             bool sext;
          } fld; /* EGETF */
       };
-      u64int u; s64int i; float fs; double fd; /* ENUMLIT */
+      u64int u; s64int i; float fs; double fd; float80 *f80; /* ENUMLIT */
       float cfs[2]; double cfd[2]; /* ECMPLXLIT */
       struct {
          union {

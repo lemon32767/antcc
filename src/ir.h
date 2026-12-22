@@ -2,6 +2,7 @@
 
 #include "antcc.h"
 #include "c_type.h"
+#include "u_float.h"
 
 enum irclass {
    KXXX,
@@ -31,6 +32,7 @@ typedef struct IRCon {
       internstr sym;
       s64int i;
       double fd;
+      int f80i;
       struct { int dat, _pad0; };
       struct { float fs, _pad1; };
    };
@@ -304,7 +306,10 @@ Ref newxcon(const IRCon *);
 Ref mkintcon(enum irclass, s64int);
 Ref mkfltscon(float);
 Ref mkfltdcon(double);
+Ref mkflt80con(float80);
 Ref mkfltcon_np(enum irclass, double); /* nopreserve bits */
+float80 flt80convalr(Ref);
+float80 flt80conval(const IRCon *);
 double fltconval_np(Ref);
 #define iscon(r) in_range((r).t, RICON, RXCON)
 #define concls(r) ((r).t == RICON ? KI32 : contab.p[(r).i].cls)

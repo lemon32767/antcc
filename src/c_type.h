@@ -182,7 +182,7 @@ typearrlen(Type t) {
 /* Target */
 /**********/
 
-extern uint targ_valistsize;
+extern uint targ_valistsize, targ_ldblbits;
 extern uchar targ_primsizes[];
 extern uchar targ_primalign[];
 extern enum typetag targ_sizetype, targ_ptrdifftype, targ_wchartype;

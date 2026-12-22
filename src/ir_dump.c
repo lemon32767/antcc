@@ -1,6 +1,7 @@
 #include "ir.h"
 #include "obj.h"
 #include "u_endian.h"
+#include "u_float.h"
 
 static int nextdat;
 
@@ -26,8 +27,14 @@ prilitdat(const IRDat *dat, const char *prefix, bool hl) {
       bfmt(out, prefix), bfmt(out, HCON"%'S"H, p, dat->siz-1);
    } else if (dat->ctype.t == TYFLOAT) {
       bfmt(out, prefix), bfmt(out, HCON"%f"H, rdf32targ(p));
-   } else if (dat->ctype.t == TYDOUBLE) {
+   } else if (dat->ctype.t == TYDOUBLE) Dbl: {
       bfmt(out, prefix), bfmt(out, HCON"%f"H, rdf64targ(p));
+   } else if (dat->ctype.t == TYLDOUBLE) {
+      bfmt(out, prefix);
+      switch (targ_ldblbits) { default: assert(0);
+      case 64: goto Dbl;
+      case 80: bfmt(out, HCON"%h"H, f80dec(p)); break;
+      }
    } else if (dat->ctype.t == TYVLONG) {
       bfmt(out, prefix), bfmt(out, HCON"0x%lx"H, rd64targ(p));
    } else l = 0;
@@ -147,6 +154,7 @@ dumpref(WriteBuf *buf, enum op o, Ref ref) {
       case KPTR: n += bfmt(buf, HCON"%'lx"H, con->i); break;
       case KF32: n += bfmt(buf, HCON"%fs"H, con->fs); break;
       case KF64: n += bfmt(buf, HCON"%fd"H, con->fd); break;
+      case KF80: n += bfmt(buf, HCON"%hl"H, flt80conval(con)); break;
       default: assert(0);
       }
       if (con->deref) n += bfmt(buf, "]");

@@ -193,8 +193,8 @@ irunopf(Function *fn, enum op op, enum irclass k, Ref a, enum insflags fl) {
       if (ins && ins->op == Onot) /* ~(~x) ==> x */
          return ins->l;
       break;
-   case Ocvtf32s: case Ocvtf32f64: case Ocvtf64s:
-   case Ocvtf64f32: case Ocvts32f: case Ocvtu32f:
+   case Ocvtf32s: case Ocvtf32f: case Ocvtf64s:
+   case Ocvtf64f: case Ocvts32f: case Ocvtu32f:
    case Ocvts64f:
       break;
    case Ocvtf32u: case Ocvtf64u:

@@ -2,6 +2,7 @@
 #include "c_lex.h"
 #include "u_chkarith.h"
 #include "u_hash.h"
+#include "u_float.h"
 #include "ir.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -279,6 +280,16 @@ putdouble(WriteBuf *buf, double x) {
 }
 
 static int
+putfloat80(WriteBuf *buf, float80 x) {
+   char tmp[200];
+   int n = f80fmt(tmp, sizeof tmp, "f", x);
+   if (n >= sizeof tmp-1) n = f80fmt(tmp, sizeof tmp, "g", x);
+   assert(n < sizeof tmp-1);
+   iowrite(buf, tmp, n);
+   return n;
+}
+
+static int
 putstr(WriteBuf *buf, const char *s, int len, bool quote, bool lower) {
    int n = 0;
    if (len < 0) { /* nullterminated */
@@ -455,6 +466,9 @@ vbfmt(WriteBuf *out, const char *fmt, va_list ap) {
       case 'f': /* float */
          f = va_arg(ap, double);
          n += putdouble(buf, f);
+         break;
+      case 'h': /* float80 */
+         n += putfloat80(buf, va_arg(ap, float80));
          break;
       case 't': /* token/tokentag/type */
          switch (*fmt++) {

@@ -1216,8 +1216,8 @@ emitinstr(uchar **pcode, Function *fn, Block *blk, int curi, Instr *ins) {
    case Oloadf32: case Oloadf64: Xmov(pcode, cls, reg2oper(ins->reg-1), mkmemoper(ins->l)); break;
    case Oloadi64: Xmov(pcode, KI64, reg2oper(ins->reg-1), mkmemoper(ins->l)); break;
    case O_fld: Xfld(pcode, cls, ref2oper(ins->l)); break;
-   case Ocvtf32f64: X = Xcvtss2sd; goto FloatsCvt;
-   case Ocvtf64f32: X = Xcvtsd2ss; goto FloatsCvt;
+   case Ocvtf32f: X = Xcvtss2sd; goto FloatsCvt;
+   case Ocvtf64f: X = Xcvtsd2ss; goto FloatsCvt;
    case Ocvtf32s: X = Xcvttss2si; goto FloatsCvt;
    case Ocvtf64s: X = Xcvttsd2si; goto FloatsCvt;
    case Ocvts32f: X = cls == KF32 ? Xcvtsi2ss : Xcvtsi2sd; cls = KI32; goto FloatsCvt;

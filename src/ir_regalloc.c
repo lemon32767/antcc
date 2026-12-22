@@ -1418,7 +1418,9 @@ fini(RegAlloc *ra) {
             if (p == blk || (p->s2 && !blk->s1))
                delet = 0;
          }
-         for (int i = 0; i < blk->npred; ++i) {
+         Block *delpreds[20];
+         int ndelpreds = 0;
+         for (int i = 0; i < blk->npred && ndelpreds < countof(delpreds); ++i) {
             Block *p = blkpred(blk, i);
             if (!p->s2 && !blk->s1 && (blk->jmp.t == Jret || blk->jmp.t == Jtrap)) {
                /* simplify:
@@ -1430,10 +1432,10 @@ fini(RegAlloc *ra) {
                 *   NOP
                 *   ret/trap
                 */
-               delpred(blk, p);
                assert(p->s1 == blk);
                p->jmp.t = blk->jmp.t;
                p->s1 = NULL;
+               delpreds[ndelpreds++] = p;
             } else if (blk->s1 && blk->s1 != blk) {
                /* simplify:
                 *
@@ -1455,9 +1457,11 @@ fini(RegAlloc *ra) {
                   }
                }
                addpred(next, p);
+               delpreds[ndelpreds++] = p;
             }
          NextPred:;
          }
+         while (ndelpreds) delpred(blk, delpreds[--ndelpreds]);
          if (delet) {
             freeblk(fn, blk);
             --id;

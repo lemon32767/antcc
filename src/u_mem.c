@@ -177,7 +177,7 @@ alloc(Arena **par, uint siz, uint align) {
       (*par)->prev = new;
       return new->mem;
    }
-   if (align) assert(ispo2(align) && align <= sizeof(void *));
+   if (align) assert(ispo2(align) && align <= 16);
    else align = sizeof(void *);
 
    idx = (uchar *)alignup((uintptr_t)&(*par)->mem[(*par)->n], align) - (*par)->mem;

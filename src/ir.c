@@ -1,6 +1,7 @@
 #include "ir.h"
 #include "obj.h"
 #include "u_hash.h"
+#include <stdint.h>
 
 uchar type2cls[NTYPETAG];
 uchar cls2siz[] = {
@@ -99,7 +100,7 @@ irinit(Function *fn) {
       }
       type2cls[TYFLOAT] = KF32;
       type2cls[TYDOUBLE] = KF64;
-      type2cls[TYLDOUBLE] = target.arch == ISx86_64 ? KF80 : KF64;
+      type2cls[TYLDOUBLE] = targ_ldblbits == 80 ? KF80 : KF64;
       type2cls[TYPTR] = KPTR;
       type2cls[TYARRAY] = KPTR;
       cls2siz[KPTR] = targ_primsizes[TYPTR];
@@ -180,9 +181,23 @@ mkfltdcon(double f) {
 }
 
 Ref
+mkflt80con(float80 f) {
+   /* kludge: reuse contab backing array as a buffer for the boxed f80 */
+   while ((uintptr_t)(contab.p+contab.n) & 15) vresize(&contab, contab.n+1); /* align */
+   int i = contab.n;
+   do vresize(&contab, contab.n+1); while ((sizeof *contab.p * contab.n)-i < 16);
+   *(float80 *)&contab.p[i] = f;
+   return newxcon(&(IRCon){.cls = KF80, .f80i = i});
+}
+
+Ref
 mkfltcon_np(enum irclass k, double f) {
    assert(kisflt(k));
-   return k == KF32 ? mkfltscon(f) : mkfltdcon(f);
+   switch (k) { default: assert(0);
+   case KF32: return mkfltscon(f);
+   case KF64: return mkfltdcon(f);
+   case KF80: return mkflt80con(fdtof80(f));
+   }
 }
 
 double
@@ -190,8 +205,25 @@ fltconval_np(Ref r) {
    if (r.t == RICON) return r.i;
    assert(r.t == RXCON && contab.p[r.i].cls);
    IRCon *con = &contab.p[r.i];
-   return con->cls == KF32 ? con->fs : con->fd;
+   switch (con->cls) { default: assert(0);
+   case KF32: return con->fs;
+   case KF64: return con->fd;
+   case KF80: return f80tofd(flt80conval(con));
+   }
 }
+
+float80
+flt80conval(const IRCon *con) {
+   return *(float80 *)&contab.p[con->f80i];
+}
+
+float80
+flt80convalr(Ref r) {
+   if (r.bits == ZEROREF.bits) return F80(0);
+   assert(r.t == RXCON && contab.p[r.i].cls == KF80);
+   return flt80conval(&contab.p[r.i]);
+}
+
 
 static inline enum irclass
 clsptrfilt(enum irclass k) {

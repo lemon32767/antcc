@@ -85,8 +85,8 @@ foldflt(enum op op, enum irclass k, Ref lr, Ref rr) {
    switch (op) {
    case Ocopy: x = l; break;
    case Oneg:  x = -l; break;
-   case Ocvtf32f64: x = (float)l; break;
-   case Ocvtf64f32: x = (float)l; break;
+   case Ocvtf32f: x = (float)l; break;
+   case Ocvtf64f: x = (float)l; break;
    case Ocvts32f:   x = (int)intconval(lr); break;
    case Ocvtu32f:   x = (int)intconval(lr); break;
    case Ocvts64f:   x = (s64int)intconval(lr); break;

@@ -413,8 +413,8 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
       break;
    case Oneg: case Onot:
    case Ocvtf32s: case Ocvtf32u:
-   case Ocvtf32f64: case Ocvtf64s:
-   case Ocvtf64u: case Ocvtf64f32:
+   case Ocvtf32f: case Ocvtf64s:
+   case Ocvtf64u: case Ocvtf64f:
    case Ocvts32f: case Ocvtu32f:
    case Ocvts64f: case Ocvtu64f:
    case Oexts8: case Oextu8:

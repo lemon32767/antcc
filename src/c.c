@@ -1268,9 +1268,14 @@ Unary:
    case TKNUMLIT:
    case TKCHRLIT:
       ex = mkexpr(ENUMLIT, tk.span, mktype(0), );
-      if (!(ty.t = parsenumlit(&ex.u, &ex.fd, &tk, 0)))
+      union numlit num;
+      if (!(ty.t = parsenumlit(&num, &tk, 0)))
          error(&tk.span, "bad %s literal %'tk", tk.t == TKNUMLIT ? "number" : "character", &tk);
-      if (ty.t == TYFLOAT || ty.t == TYCOMPLEXF) ex.fs = ex.fd;
+      if (ty.t == TYFLOAT || ty.t == TYCOMPLEXF) ex.fs = num.f;
+      else if (ty.t == TYLDOUBLE && targ_ldblbits == 80)
+         ex.f80 = anewcopy(&cm->exarena, float80, &num.f80);
+      else if (isflt(ty)) ex.fd = num.f;
+      else if (isint(ty)) ex.u = num.i;
       ex.ty.t = ty.t ? ty.t : TYINT;
       break;
    case TKWtrue: case TKWfalse:
@@ -1716,6 +1721,7 @@ iniwrite(CComp *cm, InitParser *ip, uint off, uint bitsiz, uint bitoff, Type ty,
          case 2: wr16targ(p, e->u); break;
          case 4: isint(ty) ? wr32targ(p, e->u) : wrf32targ(p, e->fs); break;
          case 8: isint(ty) ? wr64targ(p, e->u) : wrf64targ(p, e->fd); break;
+         case 16: assert(isflt(ty) && targ_ldblbits == 80), f80enc(p, *e->f80); break;
          } else {
             u64int mask = (bitsiz == 64 ? -1ull : (1ull << bitsiz) - 1) << bitoff;
             if (bitoff + bitsiz > siz*8) siz <<= 1; /* straddles an allocation boundary */
@@ -1740,6 +1746,7 @@ iniwrite(CComp *cm, InitParser *ip, uint off, uint bitsiz, uint bitoff, Type ty,
          default: assert(0);
          case 4*2: wrf32targ(p, e->cfs[0]), wrf32targ(p+siz/2, e->cfs[1]); break;
          case 8*2: wrf64targ(p, e->cfd[0]), wrf64targ(p+siz/2, e->cfd[1]); break;
+         case 16*2: assert(targ_ldblbits==80), f80enc(p, e->f80[0]), f80enc(p+siz/2, e->f80[1]); break;
          }
       } else if (ty.t == TYARRAY && ex->t == ESTRLIT) {
          uint n = ex->s.n * typesize(typechild(ty));
@@ -3996,18 +4003,16 @@ scalarcvt(Function *fn, Type to, Type from, Ref ref) {
    if (kto == kfrom && to.t != TYBOOL) return ref;
 
    if (kisflt(kto) || kisflt(kfrom)) {
-      if (ref.t == RICON) {
-         assert(kisflt(kto) && kisint(kfrom));
-         return kto == KF32 ? mkfltscon(ref.i) : mkfltdcon(ref.i);
-      }
       if (kisflt(kto) && kfrom == KI32) op = issigned(from) ? Ocvts32f : Ocvtu32f;
       else if (to.t == TYBOOL && kisflt(kfrom))
          return irbinop(fn, Oneq, kfrom, ref, mkfltcon_np(kfrom, 0.0));
       else if (kisflt(kto) && kfrom == KI64) op = issigned(from) ? Ocvts64f : Ocvtu64f;
-      else if (kto == KF64 && kfrom == KF32) op = Ocvtf32f64;
-      else if (kto == KF32 && kfrom == KF64) op = Ocvtf64f32;
+      else if (kisflt(kto) && kfrom == KF32) op = Ocvtf32f;
+      else if (kisflt(kto) && kfrom == KF64) op = Ocvtf64f;
+      else if (kisflt(kto) && kfrom == KF80) op = Ocvtf80f;
       else if (kfrom == KF32) op = issigned(to) ? Ocvtf32s : Ocvtf32u;
       else if (kfrom == KF64) op = issigned(to) ? Ocvtf64s : Ocvtf64u;
+      else if (kfrom == KF80) op = issigned(to) ? Ocvtf80s : Ocvtf80u;
       else assert(0);
    } else {
       if (to.t == TYBOOL) {
@@ -4031,9 +4036,10 @@ narrow(Function *fn, enum irclass to, Type t, Ref ref, const ExprGetFld *fld) {
    assert(isscalar(t));
    if (targ_primsizes[tt] < cls2siz[to]) {
       enum op op;
-      if (isfltt(tt)) {
-         assert(to == KF32 && tt >= TYDOUBLE);
-         op = Ocvtf64f32;
+      if (isfltt(tt)) switch (type2cls[tt]) {
+         case KF64: assert(to == KF32), op = Ocvtf64f; break;
+         case KF80: assert(in_range(to, KF32, KF64)), op = Ocvtf80f; break;
+         default: assert(0);
       } else {
          static const enum op ext[5][2] = {
             [1] = {Oextu8, Oexts8}, [2] = {Oextu16, Oexts16}, [4] = {Oextu32, Oexts32}
@@ -4377,8 +4383,11 @@ compileexpr(Function *fn, const Expr *ex, bool discard) {
    switch (ex->t) {
    case ENUMLIT:
       if (discard) return NOREF;
-      if (isflt(ex->ty))
-         return cls == KF32 ? mkfltscon(ex->fs) : mkfltdcon(ex->fd);
+      if (isflt(ex->ty)) switch (cls) { default: assert(0);
+         case KF32: return mkfltscon(ex->fs);
+         case KF64: return mkfltdcon(ex->fd);
+         case KF80: return mkflt80con(*ex->f80);
+      }
       return mkintcon(cls, ex->i);
    case ESYM:
       if (discard && !(ex->qual & QVOLATILE)) return NOREF;
