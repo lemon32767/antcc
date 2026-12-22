@@ -519,6 +519,48 @@ tryfusememwrite(Block *blk, Instr *store, int *curi) {
    store->op = load->op = Onop;
 }
 
+static int f80scratchslots[3];
+enum f80scratchslot { F80CVTSCRATCH, F80CWSAVE, F80CWSCRATCH };
+static Ref
+f80scratch(Function *fn, enum f80scratchslot i) {
+   if (f80scratchslots[i] == -1) {
+      static const char sz[] = {8,2,2};
+      f80scratchslots[i] = fn->stksiz = alignup(fn->stksiz, sz[i]);
+      fn->stksiz += sz[i];
+   }
+   return mkref(RSTACK, f80scratchslots[i]);
+}
+
+/* save FPU control word, and modify it to set the rounding mode to round to zero */
+static void
+pushfpucw(Function *fn, Block *blk, int *curi) {
+   /* <once after prologue>:
+    *   fnstcw WORD PTR [save]
+    *   movzx t, WORD PTR [save]
+    *   or t, 0x0C00    ; RTZ
+    *   mov WORD PTR [cwscratch], t
+    * <here>:
+    *   fldcw WORD PTR [cwscratch]
+    */
+   if (f80scratchslots[F80CWSCRATCH] == -1) {
+      Block *e = fn->entry;
+      int i = e->ins.n;
+      insertinstr(e, i++, mkinstr1(O_fnstcw, 0, f80scratch(fn, F80CWSAVE)));
+      Ref t = insertinstr(e, i++, mkinstr1(Oloadu16, KI32, f80scratch(fn, F80CWSAVE)));
+      t = insertinstr(e, i++, mkinstr2(Oior, KI32, t, mkintcon(KI32, 0x0C00)));
+      instrtab[t.i].f = INS2ADDR;
+      insertinstr(e, i++, mkinstr1(Ostorei16, 0, f80scratch(fn, F80CWSCRATCH), t));
+   }
+   insertinstr(blk, (*curi)++, mkinstr1(O_fldcw, 0, f80scratch(fn, F80CWSCRATCH)));
+}
+
+/* restore */
+static void
+popfpucw(Function *fn, Block *blk, int *curi) {
+   /* fldcw WORD PTR [save] */
+   insertinstr(blk, (*curi)++, mkinstr1(O_fldcw, 0, f80scratch(fn, F80CWSAVE)));
+}
+
 static void
 sel(Function *fn, Instr *ins, Block *blk, int *curi) {
    int t = ins - instrtab;
@@ -703,14 +745,14 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
    case Ocvtu32f:
       fixarg(&ins->l, ins, blk, curi);
       ins->l = insertinstr(blk, (*curi)++, mkinstr1(Oextu32, KI64, ins->l));
-      ins->op = Ocvts64f;
+      ins->op = op = Ocvts64f;
+      if (ins->cls == KF80) goto Cvt2f80;
       break;
    case Ocvtf32u: case Ocvtf64u:
       fixarg(&ins->l, ins, blk, curi);
-      if (ins->cls == KI32) {
-         ins->l = insertinstr(blk, (*curi)++, mkinstr1(ins->op == Ocvtf32u ? Ocvtf32s : Ocvtf64s, KI64, ins->l));
-         ins->op = Oextu32;
-     } else assert(!"nyi flt -> u64");
+      assert(ins->cls == KI32); /* cvt f->u64 should've been lowered already */
+      ins->l = insertinstr(blk, (*curi)++, mkinstr1(ins->op == Ocvtf32u ? Ocvtf32s : Ocvtf64s, KI64, ins->l));
+      ins->op = Oextu32;
       break;
    case Oextu32:
       if (ins->l.t == RTMP && insrescls(instrtab[ins->l.i]) == KI32 && ins->cls == KI32) {
@@ -719,7 +761,17 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
       }
       /* fallthru */
    case Ocvtf32f: case Ocvtf64f: case Ocvtf32s: case Ocvtf64s: case Ocvts32f: case Ocvts64f:
-   case Ocvtu64f:
+      if (ins->cls == KF80) Cvt2f80: {
+         enum irclass src; switch (op) { default: assert(!"cvtf?");
+         case Ocvtf32f: src = KF32; break;
+         case Ocvtf64f: src = KF64; break;
+         case Ocvts32f: src = KI32; break;
+         case Ocvts64f: src = KI64; break;
+         }
+         insertinstr(blk, (*curi)--, mkinstr2(cls2store[src], 0, f80scratch(fn, F80CVTSCRATCH), ins->l));
+         ins->op = cls2load[src], ins->l = f80scratch(fn, F80CVTSCRATCH);
+         break;
+      }
    case Oexts8: case Oextu8: case Oexts16: case Oextu16: case Oexts32:
       if (isnumcon(ins->l)) {
          Ref it;
@@ -729,6 +781,26 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
          ins->l = it;
          break;
       }
+      fixarg(&ins->l, ins, blk, curi);
+      break;
+   case Ocvtf80u:
+      assert(ins->cls == KI32);
+      /* uext(cvtf80s) and redo isel for cvtf80s */
+      ins->l = insertinstr(blk, (*curi)--, mkinstr1(Ocvtf80s, KI64, ins->l));
+      ins->op = Oextu32;
+      break;
+   case Ocvtf80s:
+      pushfpucw(fn, blk, curi);
+   case Ocvtf80f:
+      insertinstr(blk, (*curi), mkinstr2(cls2store[ins->cls], 0, f80scratch(fn, F80CVTSCRATCH), ins->l));
+      ins->op = cls2load[ins->cls], ins->l = f80scratch(fn, F80CVTSCRATCH);
+      if (op != Ocvtf80f) {
+         int after = *curi + 1;
+         popfpucw(fn, blk, &after);
+      }
+      --*curi;
+      break;
+   case O_fldcw: case O_fnstcw: break;
    case Ocopy:
       fixarg(&ins->l, ins, blk, curi);
       break;
@@ -823,6 +895,7 @@ void
 x86_64_isel(Function *fn) {
    Block *blk = fn->entry;
 
+   memset(f80scratchslots, -1, sizeof f80scratchslots);
    FREQUIRE(FNUSE);
    do {
       for (int i = 0; i < blk->phi.n; ++i) {

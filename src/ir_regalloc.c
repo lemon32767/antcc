@@ -70,6 +70,7 @@ typedef struct RegAlloc {
    int stktop4, /* next free 4-byte spill slot */
        stktop8; /* ditto for 8-byte slot, in 4-byte units */
    bool debug;
+   regset physregusage;
 } RegAlloc;
 
 static const int _cls2regfilei[] = {
@@ -1193,6 +1194,7 @@ devirt(RegAlloc *ra, Block *blk) {
                      emitmove(fn, regfile2cls[reg2regfile(reg)], spillsave[nspill-1], areg(reg), blk, curi++);
                   }
                }
+               ra->physregusage |= BIT(reg);
                ld.reg = reg+1;
                ld.op = cls2load[ld.cls];
                ld.l = stkslotref(fn, alloc->a*4);
@@ -1253,6 +1255,14 @@ devirt(RegAlloc *ra, Block *blk) {
                      spillsave[nspill-1], blk, ++curi);
             }
          }
+      }
+      if (ins->reg) ra->physregusage |= BIT(ins->reg-1);
+      else if (ins->op == Oswap) {
+         assert(ins->l.t == RREG && ins->r.t == RREG);
+         ra->physregusage |= BIT(ins->l.i) | BIT(ins->r.i);
+      } else if (ins->op == Omove) {
+         assert(ins->l.t == RREG);
+         ra->physregusage |= BIT(ins->l.i);
       }
       if (!ins->reg && insrescls(*ins) && ins->op != Omove && !(ins->f&INSKEEP) && !oisstore(ins->op)) {
          /* dead */
@@ -1530,6 +1540,7 @@ regalloc(Function *fn) {
 
    /* devirtualize & final cleanup */
    fini(&ra);
+   fn->regusage |= ra.physregusage;
    fn->stksiz += ra.stktop8*4;
    if (fn->stksiz > 1<<24) error(NULL, "'%s' stack frame too big", fn->name);
 

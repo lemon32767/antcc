@@ -278,7 +278,7 @@ opermatch(enum operpat pat, Oper oper) {
    case PRAX: return oper.t == OREG && oper.reg == RAX;
    case PRCX: return oper.t == OREG && oper.reg == RCX;
    case PGPR: return oper.t == OREG && oper.reg <= R15;
-   case PFPR: return oper.t == OREG && oper.reg >= XMM0;
+   case PFPR: return oper.t == OREG && in_range(oper.reg, XMM0, XMM15);
    case PFST0: return oper.t == OREG && oper.reg == FP0;
    case PFST:  return oper.t == OREG && oper.reg >= FP0;
    case P0:   return oper.t == OIMM && oper.imm == 0;
@@ -907,17 +907,33 @@ DEFINSTR2(Xpopcnt,
 )
 /* x87 stuff */
 DEFINSTR1(Xfld,
-   {-1, PFST, 0, O("\xD9\xC0"), EN_O},     /* FLD st(i) */
+   {-1, PFST, 0, O("\xD9\xC0"), EN_O},     /* FLD  st(i) */
+   {-1, P0,   0, O("\xD9\xEE"), EN_O},     /* FLDZ st(i) */
    {16, PMEM, 0, O("\xDB"), EN_M, .ext=5}, /* FLD m80fp */
-   {-1, P0,   0, O("\xD9\xEE"), EN_O},     /* FLD st(i) */
+   { 8, PMEM, 0, O("\xDD"), EN_M, .ext=0,.norexw=1}, /* FLD m64fp */
+   { 4, PMEM, 0, O("\xD9"), EN_M, .ext=0}, /* FLD m32fp */
+)
+DEFINSTR1(Xfild,
+   {4, PMEM, 0, O("\xDB"), EN_M, .ext=0}, /* FILD m32int */
+   {8, PMEM, 0, O("\xDF"), EN_M, .ext=5, .norexw=1}, /* FILD m64int */
 )
 DEFINSTR1(Xfst,
    {-1, PFST, 0, O("\xDD\xD0"), EN_O},     /* FST st(i) */
+   { 8, PMEM, 0, O("\xDD"), EN_M, .ext=2}, /* FST m64fp */
+   { 4, PMEM, 0, O("\xD9"), EN_M, .ext=2}, /* FST m32fp */
 )
 DEFINSTR1(Xfstp,
    {16, PMEM, 0, O("\xDB"), EN_M, .ext=7}, /* FSTP m80fp */
+   { 8, PMEM, 0, O("\xDD"), EN_M, .ext=3}, /* FSTP m64fp */
+   { 4, PMEM, 0, O("\xD9"), EN_M, .ext=3}, /* FSTP m32fp */
    {-1, PFST, 0, O("\xDD\xD8"), EN_O},     /* FSTP st(i) */
 )
+DEFINSTR1(Xfistp,
+   {4, PMEM, 0, O("\xDB"), EN_M, .ext=3}, /* FISTP m32int */
+   {8, PMEM, 0, O("\xDF"), EN_M, .ext=7,.norexw=1}, /* FISTP m64int */
+)
+DEFINSTR1(Xfnstcw, {-1, PMEM, 0, O("\xD9"), EN_M, .ext=7}) /* FNSTCW m2byte */
+DEFINSTR1(Xfldcw,  {-1, PMEM, 0, O("\xD9"), EN_M, .ext=5}) /* FLDCW  m2byte */
 
 #undef O
 
@@ -1204,7 +1220,7 @@ emitinstr(uchar **pcode, Function *fn, Block *blk, int curi, Instr *ins) {
       src = mkimmregoper(ins->r);
       X(pcode, cls, mkmemoper(ins->l), src);
       break;
-   case O_fstp: Xfstp(pcode, cls, ref2oper(ins->l)); break;
+   case O_fstp: (kisint(ins->cls) ? Xfistp : Xfstp)(pcode, cls, ref2oper(ins->l)); break;
    case Oexts8:  src = mkregoper(ins->l); goto Movsxb;
    case Oextu8:  src = mkregoper(ins->l); goto Movzxb;
    case Oexts16: src = mkregoper(ins->l); goto Movsxw;
@@ -1219,7 +1235,9 @@ emitinstr(uchar **pcode, Function *fn, Block *blk, int curi, Instr *ins) {
    case Oloadu32: src = mkmemoper(ins->l); Movzxl: Xmov(pcode, KI32, reg2oper(ins->reg-1), src); break;
    case Oloadf32: case Oloadf64: Xmov(pcode, cls, reg2oper(ins->reg-1), mkmemoper(ins->l)); break;
    case Oloadi64: Xmov(pcode, KI64, reg2oper(ins->reg-1), mkmemoper(ins->l)); break;
-   case O_fld: Xfld(pcode, cls, ref2oper(ins->l)); break;
+   case O_fld: (kisint(cls) ? Xfild : Xfld)(pcode, cls, ref2oper(ins->l)); break;
+   case O_fnstcw: Xfnstcw(pcode, KMI16, ref2oper(ins->l)); break;
+   case O_fldcw:  Xfldcw(pcode,  KMI16, ref2oper(ins->l)); break;
    case Ocvtf32f: X = Xcvtss2sd; goto FloatsCvt;
    case Ocvtf64f: X = Xcvtsd2ss; goto FloatsCvt;
    case Ocvtf32s: X = Xcvttss2si; goto FloatsCvt;
@@ -1810,6 +1828,7 @@ bdequeue(BQueue *q, FPSt *fpu) {
 static void
 x87stackify(Function *fn) {
    FPSt fpu[] = {{.spill0 = fn->stksiz}};
+   int nspill = 0;
    fpu->top = fpu->stk+8;
    startbbvisit();
    BQueue queue = {fn->passarena};
@@ -1818,11 +1837,12 @@ x87stackify(Function *fn) {
       int i, t;
       for (i = 0; i < blk->ins.n; ++i) {
          Instr *ins = &instrtab[t = blk->ins.p[i]];
-         if (ins->cls != KF80 && ins->op != Ostoref80 && ins->op != Ocall) continue;
+         if (ins->cls != KF80 && !oisstore(ins->op) && ins->op != Ocall) continue;
          int dst = ins->reg-1-FP0, src1 = ins->l.i-FP0, src2 = ins->r.i-FP0;
          //pfmt("after %s ", opnames[ins->op]);
          switch (ins->op) {
-         default: assert(0);
+         default: if (!oisstore(ins->op)) assert(!"nonfpu op?");
+                  /*fallthru */
          case Onop: break;
          case Ocall:
             /* empty stack before call */
@@ -1857,24 +1877,38 @@ x87stackify(Function *fn) {
             bringtotop(fn, blk, &i, fpu, src1);
             ins->reg = (ins->l.i = FP0) + 1;
             break;
-         case Oloadf80:
+         case Oloadf32: ins->cls = KF32; goto Load;
+         case Oloadf64: ins->cls = KF64; goto Load;
+         case Oloadu32: case Oloads32: ins->cls = KI32; goto Load;
+         case Oloadi64: ins->cls = KI64; goto Load;
+         case Oloadf80: Load:
             fkill(fn, blk, &i, fpu, dst);
             if (ins->l.t == RREG) ins->l = mkaddr((IRAddr){.base = ins->l});
             ins->op = O_fld, ins->reg = 0;
             *--fpu->top = dst, ++fpu->n;
             break;
+         case Ostorei32: case Ostorei64: case Ostoref32: case Ostoref64:
+            if (ins->r.t != RREG || (uint)src2 > 7) break;
          case Ostoref80:
             assert(ins->r.t == RREG);
             if (ins->l.t == RREG) ins->l = mkaddr((IRAddr){.base = ins->l});
+            static const char scls[] = {
+               [Ostorei32-Ostorei32] = KI32, [Ostorei64-Ostorei32] = KI64,
+               [Ostoref32-Ostorei32] = KF32, [Ostoref64-Ostorei32] = KF64,
+               [Ostoref80-Ostorei32] = KF80,
+            };
+            ins->cls = scls[ins->op-Ostorei32];
+            ins->op = O_fstp;
             if (fpu->n < 8) {
                insertinstr(blk, i++, mkinstr1(O_fld, KF80, stR(reg2stk(fn, blk, &i, fpu, src2, 0))));
-               ins->op = O_fstp, ins->cls = KF80, ins->r = NOREF;
             } else {
+               assert(ins->cls == KF80 && "oops");
                bringtotop(fn, blk, &i, fpu, src2);
-               ins->op = O_fstp, ins->cls = KF80, ins->r = NOREF;
                insertinstr(blk, ++i, mkinstr1(O_fld, KF80, ins->l));
             }
+            ins->r = NOREF;
             break;
+         case O_fldcw: case O_fnstcw: break;
          case Oadd: case Omul: case Osub: case Odiv:
             assert(dst == src1);
             /* fallthru */
@@ -1917,7 +1951,7 @@ x87stackify(Function *fn) {
          if (nhaveret > 1) {
             assert(nhaveret == 2);
             assert(a[1].t == RREG);
-            r1 = a[1].i-FP0; 
+            r1 = a[1].i-FP0;
          }
          //pfmt("at ret should have %d\n", nrettop);
          if (nhaveret && nrettop) {
@@ -1944,11 +1978,12 @@ x87stackify(Function *fn) {
          }
          assert(!blk->s1);
       }
+      if (fpu->nspill > nspill) nspill = fpu->nspill;
       if (blk->s1) benqueue(&queue, blk->s1, *fpu);
       if (blk->s2) benqueue(&queue, blk->s2, *fpu);
    }
 
-   fn->stksiz += fpu->nspill*16;
+   fn->stksiz += nspill*16;
 }
 
 /* vim:set ts=3 sw=3 expandtab: */
