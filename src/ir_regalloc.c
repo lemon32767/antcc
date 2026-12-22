@@ -1102,11 +1102,11 @@ canusememoper(Instr *ins, Ref *r) {
 }
 
 static bool
-cantco(Function *fn, Block *blk, Instr *ins) {
+cantco(RegAlloc *ra, Block *blk, Instr *ins) {
    IRCall *call = &calltab.p[ins->r.i];
    /* the caller fn no stack usage requirement is due to local stack frame (allocas) that
     * can be used by the callee.. basically need escape analysis for that */
-   return fn->stksiz == 0 && call->argstksiz == 0;
+   return (ra->fn->stksiz+ra->stktop4+ra->stktop8) == 0 && call->argstksiz == 0;
 }
 
 /* replace temps with physical regs, add loads & stores for spilled temps */
@@ -1302,7 +1302,7 @@ devirt(RegAlloc *ra, Block *blk) {
        * between the call and the ret (tail position). this implies the return
        * types are compatible on a low-level, as otherwise at least moves would
        * exist. */
-      if (cantco(fn, blk, lastins)) {
+      if (cantco(ra, blk, lastins)) {
          blk->jmp.t = Jtailcall;
          Ref *callee = &blk->jmp.arg[0];
          *callee = lastins->l;
