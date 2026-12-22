@@ -37,8 +37,8 @@ typedef struct float80 {
 #define f80gte(a,b) ((a).ld >= (b).ld)
 long double strtold(const char *restrict, char **restrict);
 #define strtof80(...) F80(strtold(__VA_ARGS__))
-#define f80enc(buf,x) memcpy((buf), &F80((x).ld), 16)
-#define f80dec(buf) (*(const float80 *)memcpy(&(float80){0}, (buf), 16))
+#define f80enc(buf,sz,x) memset((char *)memcpy((buf), &F80((x).ld).ld, 10) + 10, 0, (sz)-10)
+#define f80dec(buf) (*(const float80 *)memcpy(&(float80){0}, (buf), 12))
 #define f80fmt(buf,sz,f,x) snprintf((buf),(sz),"%L"f,(x).ld)
 #else
 #endif

@@ -1721,7 +1721,7 @@ iniwrite(CComp *cm, InitParser *ip, uint off, uint bitsiz, uint bitoff, Type ty,
          case 2: wr16targ(p, e->u); break;
          case 4: isint(ty) ? wr32targ(p, e->u) : wrf32targ(p, e->fs); break;
          case 8: isint(ty) ? wr64targ(p, e->u) : wrf64targ(p, e->fd); break;
-         case 16: assert(isflt(ty) && targ_ldblbits == 80), f80enc(p, *e->f80); break;
+         case 16: assert(isflt(ty) && targ_ldblbits == 80), f80enc(p, 16, *e->f80); break;
          } else {
             u64int mask = (bitsiz == 64 ? -1ull : (1ull << bitsiz) - 1) << bitoff;
             if (bitoff + bitsiz > siz*8) siz <<= 1; /* straddles an allocation boundary */
@@ -1746,7 +1746,7 @@ iniwrite(CComp *cm, InitParser *ip, uint off, uint bitsiz, uint bitoff, Type ty,
          default: assert(0);
          case 4*2: wrf32targ(p, e->cfs[0]), wrf32targ(p+siz/2, e->cfs[1]); break;
          case 8*2: wrf64targ(p, e->cfd[0]), wrf64targ(p+siz/2, e->cfd[1]); break;
-         case 16*2: assert(targ_ldblbits==80), f80enc(p, e->f80[0]), f80enc(p+siz/2, e->f80[1]); break;
+         case 16*2: assert(targ_ldblbits==80), f80enc(p, 16, e->f80[0]), f80enc(p+siz/2, 16, e->f80[1]); break;
          }
       } else if (ty.t == TYARRAY && ex->t == ESTRLIT) {
          uint n = ex->s.n * typesize(typechild(ty));

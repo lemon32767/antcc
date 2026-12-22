@@ -76,10 +76,21 @@ xcon2dat(const IRCon *con, bool deref) {
       wr32le(data, pun.i);
       ctype = mktype(TYFLOAT);
    } else if (con->cls == KF80) {
-      f80enc(data, flt80conval(con));
+      f80enc(data, sizeof data, flt80conval(con));
       ctype = mktype(TYLDOUBLE);
    } else assert(0);
    return mkdatref(NULL, ctype, ksiz, /*align*/ksiz, data, ksiz, deref, /*funclocal*/1);
+}
+
+static bool
+nullfloatp(const IRCon *con) { /* is all-bits-zero float? */
+   if (in_range(con->cls, KF32, KF64)) return con->i == 0;
+   if (con->cls != KF80) return 0;
+   char b[12];
+   f80enc(b, 12, flt80conval(con));
+   for (char *p = b; p != b+12; ++p)
+      if (*p) return 0;
+   return 1;
 }
 
 static void
@@ -102,7 +113,7 @@ Begin:
          /* add X, INT32MAX+1 -> sub X, INT32MIN */
          ins->op = Oadd + (op == Oadd);
          *r = mkintcon(KI32, -2147483648);
-      } else if (kisflt(con->cls) && con->i == 0) {
+      } else if (nullfloatp(con)) {
          /* copy of positive float zero -> regular zero, that emit() will turn into xor x,x */
          if (in_range(op, Ocopy, Omove) || op == Ophi)
             *r = ZEROREF;
@@ -654,7 +665,15 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
    case Oloadf80:
       loadstoreaddr(blk, &ins->l, curi);
       break;
-   case Ostoref32: case Ostoref64: case Ostoref80:
+   case Ostorei8: case Ostorei16: case Ostorei32: case Ostorei64: Store:
+      loadstoreaddr(blk, &ins->l, curi);
+      if (isaddrcon(ins->r,1) || ins->r.t == RADDR || ins->r.t == RSTACK)
+         ins->r = insertinstr(blk, (*curi)++, mkinstr1(Ocopy, KPTR, ins->r));
+      else
+         fixarg(&ins->r, ins, blk, curi);
+      tryfusememwrite(blk, ins, curi);
+      break;
+   case Ostoref32: case Ostoref64:
       if (isfltcon(ins->r)) {
          /* for storing float constants, use the integer store instrs since they can
           * have immediate operands */
@@ -672,15 +691,15 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
          assert(op != Ostoref80);
          ins->op = op = Ostorei32 + (op - Ostoref32);
       }
-      /* fallthru */
-   case Ostorei8: case Ostorei16: case Ostorei32: case Ostorei64:
-      loadstoreaddr(blk, &ins->l, curi);
-      if (isaddrcon(ins->r,1) || ins->r.t == RADDR || ins->r.t == RSTACK)
-         ins->r = insertinstr(blk, (*curi)++, mkinstr1(Ocopy, KPTR, ins->r));
-      else
-         fixarg(&ins->r, ins, blk, curi);
-      tryfusememwrite(blk, ins, curi);
-      break;
+      goto Store;
+   case Ostoref80:
+      if (ins->r.bits == ZEROREF.bits) {
+         ins->op = op = Ostorei64;
+         ins->r = ZEROREF;
+         Ref hi = insertinstr(blk, 1+*curi, mkinstr2(Oadd, KPTR, ins->l, mkref(RICON, 8)));
+         insertinstr(blk, 2+*curi, mkinstr2(Ostorei64, 0, hi, ZEROREF));
+      }
+      goto Store;
    case Ocvtu32f:
       fixarg(&ins->l, ins, blk, curi);
       ins->l = insertinstr(blk, (*curi)++, mkinstr1(Oextu32, KI64, ins->l));

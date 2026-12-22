@@ -227,6 +227,7 @@ enum operpat {
    PFPR,
    PFST0, /* st(0) */
    PFST, /* st(i) */
+   P0, /* imm = 0 */
    P1, /* imm = 1 */
    PN1, /* imm = -1 */
    PI8,
@@ -280,6 +281,7 @@ opermatch(enum operpat pat, Oper oper) {
    case PFPR: return oper.t == OREG && oper.reg >= XMM0;
    case PFST0: return oper.t == OREG && oper.reg == FP0;
    case PFST:  return oper.t == OREG && oper.reg >= FP0;
+   case P0:   return oper.t == OIMM && oper.imm == 0;
    case P1:   return oper.t == OIMM && oper.imm == 1;
    case PN1:  return oper.t == OIMM && oper.imm == -1;
    case PI8:  return oper.t == OIMM && (schar)oper.imm == oper.imm;
@@ -852,6 +854,7 @@ DEFINSTR2(Xcmp,
    {4  , PFPR, PMEM, O("\x0F\x2E"), EN_RM},       /* UCOMISS xmm, m32 */
    {  8, PFPR, PFPR, O("\x66\x0F\x2E"), EN_RR},   /* UCOMISD xmm, xmm */
    {  8, PFPR, PMEM, O("\x66\x0F\x2E"), EN_RM},   /* UCOMISD xmm, m64 */
+   { 16, PFST0,PFST, O("\xDB\xE8"), EN_O},        /* FUCOMI st,st(i) */
 )
 DEFINSTR2(Xtest,
    {4|8, PRAX, PU8,  O("\xA8"), EN_I8, .norexw=1},  /* TEST AL, imm8 */
@@ -904,8 +907,9 @@ DEFINSTR2(Xpopcnt,
 )
 /* x87 stuff */
 DEFINSTR1(Xfld,
-   {16, PMEM, 0, O("\xDB"), EN_M, .ext=5}, /* FLD m80fp */
    {-1, PFST, 0, O("\xD9\xC0"), EN_O},     /* FLD st(i) */
+   {16, PMEM, 0, O("\xDB"), EN_M, .ext=5}, /* FLD m80fp */
+   {-1, P0,   0, O("\xD9\xEE"), EN_O},     /* FLD st(i) */
 )
 DEFINSTR1(Xfst,
    {-1, PFST, 0, O("\xDD\xD0"), EN_O},     /* FST st(i) */
@@ -1816,7 +1820,7 @@ x87stackify(Function *fn) {
          Instr *ins = &instrtab[t = blk->ins.p[i]];
          if (ins->cls != KF80 && ins->op != Ostoref80 && ins->op != Ocall) continue;
          int dst = ins->reg-1-FP0, src1 = ins->l.i-FP0, src2 = ins->r.i-FP0;
-         pfmt("after %s ", opnames[ins->op]);
+         //pfmt("after %s ", opnames[ins->op]);
          switch (ins->op) {
          default: assert(0);
          case Onop: break;
@@ -1835,7 +1839,7 @@ x87stackify(Function *fn) {
             fkill(fn, blk, &i, fpu, dst);
             if (ins->l.bits == ZEROREF.bits) {
                /* fldz */
-               insertinstr(blk, i++, mkinstr1(O_fld, KF80, ins->r));
+               insertinstr(blk, i++, mkinstr1(O_fld, KF80, ins->l));
                *--fpu->top = dst, ++fpu->n;
             } else {
                assert(ins->l.t == RREG);
@@ -1855,11 +1859,13 @@ x87stackify(Function *fn) {
             break;
          case Oloadf80:
             fkill(fn, blk, &i, fpu, dst);
+            if (ins->l.t == RREG) ins->l = mkaddr((IRAddr){.base = ins->l});
             ins->op = O_fld, ins->reg = 0;
             *--fpu->top = dst, ++fpu->n;
             break;
          case Ostoref80:
             assert(ins->r.t == RREG);
+            if (ins->l.t == RREG) ins->l = mkaddr((IRAddr){.base = ins->l});
             if (fpu->n < 8) {
                insertinstr(blk, i++, mkinstr1(O_fld, KF80, stR(reg2stk(fn, blk, &i, fpu, src2, 0))));
                ins->op = O_fstp, ins->cls = KF80, ins->r = NOREF;
@@ -1870,14 +1876,24 @@ x87stackify(Function *fn) {
             }
             break;
          case Oadd: case Omul: case Osub: case Odiv:
-            assert(ins->l.t == RREG && dst == src1);
+            assert(dst == src1);
+            /* fallthru */
+         case Oequ: case Oneq: case Olth: case Ogth: case Olte: case Ogte:
+            assert(ins->l.t == RREG);
             if (ins->r.t == RREG) {
                int rr = reg2stk(fn, blk, &i, fpu, src2, 0);
                if (rr == 0 && islive(fpu, src1) == 1) {
-                  /* <op> st(i), st(0) */
-                  ins->l = stR(reg2stk(fn, blk, &i, fpu, src1, 1));
-                  ins->r = stR(0);
-                  ins->reg = ins->l.i+1;
+                  if (!oiscmp(ins->op)) {
+                     /* <op> st(i), st(0) */
+                     ins->l = stR(reg2stk(fn, blk, &i, fpu, src1, 1));
+                     ins->r = stR(0);
+                     ins->reg = ins->l.i+1;
+                  } else {
+                     if (in_range(ins->op, Olth, Ogte)) /* flip comparison */
+                        ins->op = Olth + ((ins->op - Olth)^1);
+                     ins->l = stR(0);
+                     ins->r = stR(reg2stk(fn, blk, &i, fpu, src1, 1));
+                  }
                   break;
                }
             }
@@ -1885,10 +1901,10 @@ x87stackify(Function *fn) {
             bringtotop(fn, blk, &i, fpu, src1);
             ins->l = stR(0);
             if (ins->r.t == RREG) ins->r = stR(reg2stk(fn, blk, &i, fpu, src2, 1));
-            ins->reg = FP0+1;
+            if (!oiscmp(ins->op)) ins->reg = FP0+1;
             break;
          }
-         fppri(fpu);
+         //fppri(fpu);
       }
       if ((blk->s1 && blk->s1->npred > 1) || (blk->s2 && blk->s2->npred > 1)) {
          spill(fn, blk, &i, fpu);
