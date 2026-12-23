@@ -219,6 +219,12 @@ H alloca.h << @@@@@@
 #define alloca __builtin_alloca
 @@@@@@
 
+H sys/cdefs.h << @@@@@@
+#include_next <sys/cdefs.h>
+/* work around glibc deviously #defining __attribute__ away */
+#undef __attribute__
+@@@@@@
+
 cat << @@@@@@
    {NULL}
 };
