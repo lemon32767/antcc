@@ -214,11 +214,31 @@ DEF_MATH_CONST(nan,  TYDOUBLE,ccharptrt,d,bits2d(0x7ff8000000000000), 1)
 DEF_MATH_CONST(nanf, TYFLOAT,ccharptrt,s,bits2f(0x7fc00000), 1)
 DEF_MATH_CONST(nans, TYDOUBLE,ccharptrt,d,bits2d(0x7ff0000000000001), 0)
 DEF_MATH_CONST(nansf, TYFLOAT,ccharptrt,s,bits2f(0x7f800001), 0)
-/* long double stubs to double */
-DEF_MATH_CONST(huge_vall, TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), 0)
-DEF_MATH_CONST(infl, TYDOUBLE,,d,bits2d(0x7ff0000000000000ll), 0)
-DEF_MATH_CONST(nanl, TYDOUBLE,ccharptrt,d,bits2d(0x7ff8000000000000), 0)
-DEF_MATH_CONST(nansl, TYDOUBLE,ccharptrt,d,bits2d(0x7ff0000000000001), 0)
+#define DEF_LDBL_CONST(name, a, val, hasfallback)                                 \
+   static bool                                                                    \
+   name##l_sema(CComp *cm, Expr *ex) {                                            \
+      if (targ_ldblbits == 64) {                                                  \
+         bool ok = name##_sema(cm, ex);                                           \
+         ex->ty.t = TYLDOUBLE;                                                    \
+         return ok;                                                               \
+      }                                                                           \
+      assert(targ_ldblbits == 80);                                                \
+      Type par[] = { {{0}}, a };                                                  \
+      bool ok = callcheck(&ex->span, countof(par)-1, par+1, ex->narg, ex->sub+1); \
+      ex->ty = mktype(TYLDOUBLE);                                                 \
+      if (!(hasfallback) || eval(&ex->sub[1], EVFOLD))                            \
+         *ex = mkexpr(ENUMLIT, ex->span, ex->ty,                                  \
+               .f80 = anewcopy(&cm->exarena, float80, &(val)));                   \
+      else                                                                        \
+         libcfallback(cm, ex, #name"l", ex->ty, &ccharptrt, 1);                   \
+      return ok;                                                                  \
+   }                                                                              \
+   static Ref                                                                     \
+   name##l_comp(Function *fn, Expr *ex, bool discard) { assert(!"sema?"); }
+DEF_LDBL_CONST(huge_val, , F80INF, 0)
+DEF_LDBL_CONST(inf, ,      F80INF, 0)
+DEF_LDBL_CONST(nan,  ccharptrt, F80NAN,  1)
+DEF_LDBL_CONST(nans, ccharptrt, F80NANS, 0)
 
 DEF_FNLIKE_SEMA(isnan, mktype(TYINT), mktype(TYDOUBLE))
 static Ref
@@ -234,12 +254,20 @@ isinf_comp(Function *fn, Expr *ex, bool discard) {
    Ref x = compileexpr(fn, &ex->sub[1], discard);
    if (discard) return NOREF;
    if (!isflt(ex->sub[1].ty)) return ZEROREF;
-   enum irclass fty = type2cls[ex->sub[1].ty.t],
-               intty = fty == KF32 ? KI32 : KI64;
-   u64int mask = fty == KF32 ? 0xFF000000 : 0xFFE0ull<<48;
-   x = irunop(fn, Ocopy, intty, x);
-   Ref t1 = irbinop(fn, Oshl, intty, x, mkref(RICON, 1));
-   return irbinop(fn, Oequ, intty, t1, mkintcon(intty, mask));
+   enum irclass fty = type2cls[ex->sub[1].ty.t];
+   if (fty != KF80) {
+      enum irclass intty = fty == KF32 ? KI32 : KI64;
+      u64int mask = fty == KF32 ? 0xFF000000 : 0xFFE0ull<<48;
+      x = irunop(fn, Ocopy, intty, x);
+      Ref t1 = irbinop(fn, Oshl, intty, x, mkref(RICON, 1));
+      return irbinop(fn, Oequ, intty, t1, mkintcon(intty, mask));
+   } else {
+      Ref inf = irunop(fn, Ocopy, KF80, mkflt80con(F80INF));
+      Ref t1 = irbinop(fn, Oequ, KF80, x, inf);
+      Ref n = irunop(fn, Oneg, KF80, x);
+      Ref t2 = irbinop(fn, Oequ, KF80, n, inf);
+      return irbinop(fn, Oior, KI32, t1, t2);
+   }
 }
 
 #define DEF_BITOPt(cname, tt, x, ...)                              \

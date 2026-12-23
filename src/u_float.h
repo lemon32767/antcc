@@ -11,7 +11,10 @@
 
 typedef struct float80 {
 #if NATIVE_F80_LDBL
-   long double ld;
+   union {
+      long double ld;
+      struct {u64int m; ushort e;};
+   };
 #else
    bool s;
    ushort e;
@@ -20,7 +23,7 @@ typedef struct float80 {
 } float80;
 
 #if NATIVE_F80_LDBL
-#define F80(x) ((float80){x})
+#define F80(x) ((float80){.ld=(x)})
 #define f80tofd(x) ((double)(x).ld)
 #define f80tofs(x) ((float)(x).ld)
 #define f80toi(x)  ((int)((x).ld))
@@ -42,5 +45,11 @@ long double strtold(const char *restrict, char **restrict);
 #define f80enc(buf,sz,x) memset((char *)memcpy((buf), &F80((x).ld).ld, 10) + 10, 0, (sz)-10)
 #define f80dec(buf) (*(const float80 *)memcpy(&(float80){0}, (buf), 12))
 #define f80fmt(buf,sz,f,x) snprintf((buf),(sz),"%L"f,(x).ld)
+
 #else
+
 #endif
+
+#define F80INF  ((float80){.e=0x7FFF,.m=0x8000000000000000ull})
+#define F80NAN  ((float80){.e=0x7FFF,.m=0xC000000000000000ull})
+#define F80NANS ((float80){.e=0x7FFF,.m=0xA000000000000000ull})
