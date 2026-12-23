@@ -1406,7 +1406,9 @@ fini(RegAlloc *ra) {
    if (anyspill)
       memset(&spillcache, -1, sizeof spillcache);
 
+   DEF_SVEC(Block *, 40, delpreds);
    do {
+      delpreds.n = 0;
       blk->id = id++;
       bool allnops = devirt(ra, blk);
       if (!allnops && anyspill)
@@ -1418,9 +1420,7 @@ fini(RegAlloc *ra) {
             if (p == blk || (p->s2 && !blk->s1))
                delet = 0;
          }
-         Block *delpreds[20];
-         int ndelpreds = 0;
-         for (int i = 0; i < blk->npred && ndelpreds < countof(delpreds); ++i) {
+         for (int i = 0; i < blk->npred; ++i) {
             Block *p = blkpred(blk, i);
             if (!p->s2 && !blk->s1 && (blk->jmp.t == Jret || blk->jmp.t == Jtrap)) {
                /* simplify:
@@ -1435,7 +1435,7 @@ fini(RegAlloc *ra) {
                assert(p->s1 == blk);
                p->jmp.t = blk->jmp.t;
                p->s1 = NULL;
-               delpreds[ndelpreds++] = p;
+               vpush(&delpreds, p);
             } else if (blk->s1 && blk->s1 != blk) {
                /* simplify:
                 *
@@ -1457,11 +1457,12 @@ fini(RegAlloc *ra) {
                   }
                }
                addpred(next, p);
-               delpreds[ndelpreds++] = p;
+               vpush(&delpreds, p);
             }
          NextPred:;
          }
-         while (ndelpreds) delpred(blk, delpreds[--ndelpreds]);
+         for (int i = 0; i < delpreds.n; ++i)
+            delpred(blk, delpreds.p[i]);
          if (delet) {
             freeblk(fn, blk);
             --id;
@@ -1470,6 +1471,7 @@ fini(RegAlloc *ra) {
          vfree(&blk->ins);
       }
    } while ((blk = blk->lnext) != fn->entry);
+   vfree(&delpreds);
    fn->prop &=~ (FNDOM|FNLOOP);
 }
 
