@@ -4,9 +4,10 @@
 #include "u_endian.h"
 #include <limits.h>
 
+enum { TYF80 = -2 };
 static int
 forcenumtype(enum typetag tt) {
-   if (tt == TYLDOUBLE) return TYDOUBLE; /* NYI */
+   if (tt == TYLDOUBLE) return targ_ldblbits == 80 ? TYDOUBLE : TYF80;
    if (tt == TYPTR) return targ_64bit ? TYUVLONG : TYUINT;
    return tt;
 }
@@ -25,8 +26,11 @@ intcast(enum typetag to, s64int x) {
    return x;
 }
 
+static inline float80 *
+f80dup(CComp *cm, float80 f) { return anewcopy(&cm->exarena, float80, &f); }
+
 bool
-numcast(Type ty, Expr *dst, const Expr *src) {
+numcast(CComp *cm, Type ty, Expr *dst, const Expr *src) {
    enum typetag td = forcenumtype(scalartypet(ty)),
                 ts = forcenumtype(scalartypet(src->ty));
    s64int isrc;
@@ -38,18 +42,28 @@ numcast(Type ty, Expr *dst, const Expr *src) {
    if (!ts || !td) return 0;
    else if (TT(TYFLOAT, TYFLOAT)) dst->fs = src->fs;
    else if (TT(TYFLOAT, TYDOUBLE)) dst->fs = src->fd;
+   else if (TT(TYFLOAT, TYF80)) dst->fs = f80tofs(*src->f80);
    else if (TT(TYDOUBLE, TYFLOAT)) dst->fd = src->fs;
    else if (TT(TYDOUBLE, TYDOUBLE)) dst->fd = src->fd;
+   else if (TT(TYDOUBLE, TYF80)) dst->fd = f80tofd(*src->f80);
+   else if (TT(TYF80, TYFLOAT)) dst->f80 = f80dup(cm, F80(src->fs));
+   else if (TT(TYF80, TYDOUBLE)) dst->f80 = f80dup(cm, F80(src->fd));
+   else if (TT(TYF80, TYF80)) dst->f80 = src->f80;
    else if (TT(TYFLOAT, TYUVLONG)) dst->fs = src->u;
    else if (TT(TYDOUBLE, TYUVLONG)) dst->fd = src->u;
+   else if (TT(TYF80, TYUVLONG)) dst->f80 = f80dup(cm, F80(src->u));
    else if (td == TYFLOAT) dst->fs = src->i;
    else if (td == TYDOUBLE) dst->fd = src->i;
+   else if (td == TYDOUBLE) dst->f80 = f80dup(cm, F80(src->i));
    else if (TT(TYUVLONG, TYFLOAT)) dst->u = src->fs;
    else if (TT(TYUVLONG, TYDOUBLE)) dst->u = src->fd;
+   else if (TT(TYUVLONG, TYF80)) dst->u = f80toul(*src->f80);
    else if (TT(TYBOOL, TYFLOAT)) dst->i = (bool) src->fs;
    else if (TT(TYBOOL, TYDOUBLE)) dst->i = (bool) src->fd;
+   else if (TT(TYBOOL, TYF80)) dst->i = f80equ(*src->f80, F80(0));
    else if (ts == TYFLOAT) { isrc = src->fs; goto Narrow; }
    else if (ts == TYDOUBLE) { isrc = src->fd; goto Narrow; }
+   else if (ts == TYF80) { isrc = f80tol(*src->f80); goto Narrow; }
    else {
       isrc = src->i;
    Narrow:
@@ -116,15 +130,19 @@ truthy(const Expr *ex) {
    switch (ex->t) {
    default: assert(0 && "!scalar?");
    case ENUMLIT:
-      return isflt(ex->ty) ? (ex->ty.t == TYFLOAT ? ex->fs : ex->fd) != 0.0
-                           : ex->u != 0;
+      if (!isflt(ex->ty)) return ex->u != 0;
+      switch (forcenumtype(scalartypet(ex->ty))) { default: assert(!"?truthy type");
+      case TYFLOAT: return ex->fs != 0.0f;
+      case TYDOUBLE: return ex->fd != 0.0;
+      case TYF80: return !f80equ(*ex->f80, F80(0));
+      }
    case ESTRLIT: case ESSYMREF:
       return 1;
    }
 }
 
 static bool
-unop(Expr *ex, enum evalmode mode) {
+unop(CComp *cm, Expr *ex, enum evalmode mode) {
    Expr *sub = ex->sub, ex2;
 
    if (mode >= EVSTATICINI && ex->t == EDEREF) {
@@ -227,6 +245,7 @@ unop(Expr *ex, enum evalmode mode) {
       if (sub->t != ENUMLIT) return 0;
       if (isint(sub->ty)) sub->u = -sub->u;
       else if (sub->ty.t == TYFLOAT) sub->fs = -sub->fs;
+      else if (forcenumtype(sub->ty.t) == TYF80) sub->f80 = f80dup(cm, f80neg(*sub->f80));
       else assert(isflt(sub->ty)), sub->fd = -sub->fd;
       break;
    case ECOMPL:
@@ -246,7 +265,7 @@ unop(Expr *ex, enum evalmode mode) {
 }
 
 static bool
-binop(Expr *ex, enum evalmode mode) {
+binop(CComp *cm, Expr *ex, enum evalmode mode) {
    Expr *a = &ex->sub[0], *b = &ex->sub[1];
    if (!eval(a, mode)) return 0;
    Type opty;
@@ -272,9 +291,10 @@ binop(Expr *ex, enum evalmode mode) {
       return 0;
    }
 
-   enum { U = 0, S = 1<<8, FS = 1<<9, FD = 1<<10 };
-   int op = issigned(opty)<<8 | (opty.t == TYFLOAT)<<9
-          | (in_range(opty.t, TYDOUBLE, TYLDOUBLE))<<10 | ex->t;
+   enum { U = 0, S = 1<<8, FS = 1<<9, FD = 1<<10, FX = 1<<11 };
+   enum typetag tt = forcenumtype(opty.t);
+   int op = issignedt(tt)<<8 | (tt == TYFLOAT)<<9 | (tt == TYDOUBLE)<<10 |
+            ex->t            | (tt == TYLDOUBLE)<<11;
    bool c;
    if (ex->t != ELOGAND && ex->t != ELOGIOR) {
       if (!numcast(opty, a, a)) return 0;
@@ -285,6 +305,7 @@ binop(Expr *ex, enum evalmode mode) {
    case EADD|S: a->u += opty.t == TYPTR ? b->u * typesize(typechild(opty)) : b->u; break;
    case EADD|FS: a->fs += b->fs; break;
    case EADD|FD: a->fd += b->fd; break;
+   case EADD|FX: a->f80 = f80dup(cm, f80add(*a->f80, *b->f80)); break;
 
    case ESUB|U:
    case ESUB|S: if (opty.t == TYPTR) {

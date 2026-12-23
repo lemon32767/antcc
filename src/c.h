@@ -41,7 +41,7 @@ struct Expr {
             bool sext;
          } fld; /* EGETF */
       };
-      u64int u; s64int i; float fs; double fd; float80 *f80; /* ENUMLIT */
+      u64int u; s64int i; float fs; double fd; const float80 *f80; /* ENUMLIT */
       float cfs[2]; double cfd[2]; /* ECMPLXLIT */
       struct {
          union {
