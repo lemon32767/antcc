@@ -215,7 +215,7 @@ patcharg(Block *blk, int *icall, IRCall *call,
          if (src.t == RTMP && oisalloca(instrtab[src.i].op)) {
             align = 1 << (instrtab[src.i].op - Oalloca1);
          }
-         assert(align <= 8);
+         if (align > 8) align = 8;
          arg->cls = KPTR;
          arg->r = mkref(RICON, abi->stk);
          for (uint off = 0; off < siz; off += align) {

@@ -28,6 +28,8 @@ static int
 classifyarr(uchar cls[2], Type ty, uint off) {
    Type chld = typechild(ty);
    uint n = typearrlen(ty), siz = typesize(chld);
+   if (isflt(chld) && siz > 8 && type2cls[scalartypet(chld)] == KF80) /* X87 -> memory */
+      return 0;
    assert(n > 0);
    for (uint i = 0; i < n; ++i) {
       uint offx = off + i * siz;
@@ -43,8 +45,6 @@ classifyarr(uchar cls[2], Type ty, uint off) {
    }
    return !!cls[0] + !!cls[1];
 }
-
-/* XXX types with alignment >= 16 */
 
 static int
 classify(uchar cls[2], const TypeData *td, uint off) {
@@ -74,6 +74,16 @@ classify(uchar cls[2], const TypeData *td, uint off) {
    return !!cls[0] + !!cls[1];
 }
 
+#define MAX(a,b) ((a)>(b)?(a):(b))
+static inline int
+stackargsize(IRType ty) {
+   return ty.isagg ? alignup(typedata[ty.dat].siz, 8) : MAX(cls2siz[ty.cls],8);
+}
+static inline int
+stackargalign(IRType ty) {
+   return ty.isagg ? MAX(typedata[ty.dat].align, 8) : MAX(cls2siz[ty.cls],8);
+}
+
 static int
 abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType typ) {
    static const uchar intregs[] = { RDI, RSI, RDX, RCX, R8, R9 };
@@ -81,8 +91,9 @@ abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType t
 
    if (!typ.isagg) {
       if (typ.cls == KF80) { /* X87 -> MEMORY */
-         r[0] = *ns;
-         *ns += 16;
+         r[0] = alignup(*ns, 16);
+         cls[0] = KF80;
+         *ns = r[0] + 16;
          return 0;
       } else if (kisflt(cls[0] = typ.cls) && *nf < NFLT) {
          r[0] = XMM0 + (*nf)++;
@@ -96,10 +107,10 @@ abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType t
       return 1;
    }
    cls[0] = cls[1] = 0;
-   int ret = classify(cls, &typedata[typ.dat], 0);
+   int ret = classify(cls, &typedata[typ.dat], /*off=*/0);
    if (!ret) { /*MEMORY*/
-      r[0] = *ns;
-      *ns = alignup(*ns + typedata[typ.dat].siz, 8);
+      r[0] = alignup(*ns, stackargalign(typ));
+      *ns = r[0] + stackargsize(typ);
       return 0;
    }
    assert(ret <= 2);
@@ -113,8 +124,8 @@ abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType t
          r[i] = intregs[(*ni)++];
       else { /* MEMORY */
          *ni = ni_save, *nf = nf_save;
-         r[0] = *ns;
-         *ns = alignup(*ns + typedata[typ.dat].siz, 8);
+         r[0] = alignup(*ns, stackargalign(typ));
+         *ns = r[0] + stackargsize(typ);
          r[1] = -1;
          return cls[0] = cls[1] = 0;
       }
@@ -199,7 +210,7 @@ vastart(Function *fn, Block *blk, int *curi) {
          if (abi.reg < XMM0) ++gpr0;
          else ++fpr0;
       } else {
-         stk0 = abi.stk+8;
+         stk0 = abi.stk + stackargsize(abi.ty);
       }
    }
    /* set ap->reg_save_area */
@@ -230,11 +241,11 @@ vaarg(Function *fn, Block *blk, int *curi) {
    IRType ty = ref2type(instrtab[var].r);
 
    assert(instrtab[var].op == Ovaarg);
-   blk->ins.p[*curi] = newinstr(blk, (Instr){Onop});
 
    int ret = abiarg(r, cls, &r2off, &ni, &nf, &ns, ty);
 
    if (ret == 1) {
+      blk->ins.p[*curi] = newinstr(blk, (Instr){Onop});
       Block *merge;
       Ref phi, args[2], tmp, roff;
       /* int: l->gp_offset < 48 - num_gp * 8 */
@@ -281,6 +292,18 @@ vaarg(Function *fn, Block *blk, int *curi) {
       } else {
          instrtab[var] = mkinstr1(Ocopy, KPTR, phi);
       }
+      fn->prop &= ~FNUSE;
+   } else if (ret == 0 && *cls == KF80) {
+      Ref adr = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ap, mkref(RICON, 8)));
+      /* ovf = l->overflow_arg_area */
+      Ref ovf = insertinstr(blk, (*curi)++, mkinstr1(Oloadi64, KPTR, adr));
+      /* alignup(ovf, 16) => (ovf+15)&-16 */
+      ovf = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ovf, mkref(RICON, 15)));
+      ovf = insertinstr(blk, (*curi)++, mkinstr2(Oand, KPTR, ovf, mkintcon(KPTR, -16)));
+      /* update l->overflow_arg_area += 16 */
+      Ref updated = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ovf, mkref(RICON, 16)));
+      insertinstr(blk, (*curi)++, mkinstr2(Ostorei64, 0, adr, updated));
+      instrtab[var] = mkinstr1(Oloadf80, KF80, ovf);
       fn->prop &= ~FNUSE;
    } else {
       assert(ty.isagg);
