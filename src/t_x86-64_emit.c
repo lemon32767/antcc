@@ -1897,6 +1897,11 @@ x87stackify(Function *fn) {
                [Ostoref32-Ostorei32] = KF32, [Ostoref64-Ostorei32] = KF64,
                [Ostoref80-Ostorei32] = KF80,
             };
+            if (!islive(fpu, src2) && ins->op == Ostoref80) {
+               /* might arise from regalloc conservatively saving a secondary scratch reg */
+               *ins = (Instr){Onop};
+               break;
+            }
             ins->cls = scls[ins->op-Ostorei32];
             ins->op = O_fstp;
             if (fpu->n < 8) {

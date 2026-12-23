@@ -125,9 +125,9 @@ Begin:
             /* x87 can take f32/f64 mem args in f80 ops */
             float80 h = flt80conval(con);
             double d;
-            if (0&&f80equ(h, F80(d = f80tofd(h)))) { /* lossless narrowing? */
-               con->cls = KF64, con->fd = d;
-               *r = insertinstr(blk, (*curi)++, mkinstr1(Oloadf64, KF80, xcon2dat(con, 0)));
+            if (f80equ(h, F80(d = f80tofd(h)))) { /* lossless narrowing? */
+               IRCon cond = *con; cond.cls = KF64, cond.fd = d;
+               *r = insertinstr(blk, (*curi)++, mkinstr1(Oloadf64, KF80, xcon2dat(&cond, 0)));
             } else {
                *r = insertinstr(blk, (*curi)++, mkinstr1(Oloadf80, KF80, xcon2dat(con, 0)));
             }
@@ -865,7 +865,7 @@ seljmp(Function *fn, Block *blk) {
                   *arg = insertinstr(blk, blk->ins.n, mkinstr1(Ocopy, KF80, *arg));
                   curi = blk->ins.n-1;
                   Instr *ins = &instrtab[arg->i];
-                  fixarg(&ins->r, ins, blk, &curi);
+                  fixarg(&ins->l, ins, blk, &curi);
                }
             }
             return;

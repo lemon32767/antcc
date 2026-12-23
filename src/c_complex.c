@@ -1,5 +1,6 @@
 #include "c.h"
 #include "ir.h"
+#include "u_chkarith.h"
 
 typedef struct Ref2 { Ref a,b; } Ref2;
 
@@ -77,12 +78,18 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
    switch (ex->t) {
    case ENUMLIT: /* imaginary literal e.g. 1.0iF */
       if (discard) return NIL;
-      return (Ref2){mkfltcon_np(cls, 0.0),
-                    sty.t == TYFLOAT ? mkfltscon(ex->fs) : mkfltdcon(ex->fd)};
+      return (Ref2){mkfltcon_np(cls,0),
+                    (cls == KF32 ? mkfltscon(ex->fs)
+                   : cls == KF64 ? mkfltdcon(ex->fd)
+                   : cls == KF80 ? mkflt80con(*ex->f80)
+                   : (assert(0),UNDREF))};
    case ECMPLXLIT:
       if (discard) return NIL;
-      return (Ref2){sty.t == TYFLOAT ? mkfltscon(ex->cfs[0]) : mkfltdcon(ex->cfd[0]),
-                    sty.t == TYFLOAT ? mkfltscon(ex->cfs[1]) : mkfltdcon(ex->cfd[1])};
+      switch (cls) { default: assert(0);
+      case KF32: return (Ref2){mkfltscon(ex->cfs[0]), mkfltscon(ex->cfs[1])};
+      case KF64: return (Ref2){mkfltdcon(ex->cfd[0]), mkfltdcon(ex->cfd[1])};
+      case KF80: return (Ref2){mkflt80con(ex->f80[0]), mkflt80con(ex->f80[1])};
+      }
    case ESYM:
       if (discard && !(ex->qual & QVOLATILE)) return NIL;
       adr = expraddr(fn, ex);
@@ -160,8 +167,8 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
       } else RuntimeCall: { /* complex * complex */
          /* call runtime function */
          static const char *rtfn[][3] = {
-            {"__mulsc3", "__muldc3", "__mulxc3"},
-            {"__divsc3", "__divdc3", "__divxc3"},
+            {"__mulsc3", "__muldc3", "__multc3"},
+            {"__divsc3", "__divdc3", "__divtc3"},
          };
          Instr ins = {Ocall, KPTR};
          IRType typ = mkirtype(ex->ty);
@@ -313,15 +320,27 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
 /** compile time complex evaluation avoids using host's _Complex (not universally
  *  supported by every compiler) */
 
-union Cmplx { float s[2]; double d[2]; };
+enum { TYF80 = -2 };
+static int
+hwtype(Type ty) {
+   if (scalartypet(ty) == TYLDOUBLE) return targ_ldblbits == 80 ? TYF80 : TYDOUBLE;
+   return assert(isflt(ty)), ty.t;
+}
+#define TGDO(base,c32,c64,c80) do switch (hwtype(base)) {                 \
+   case TYFLOAT:c32;break; case TYDOUBLE:c64;break; case TYF80:c80;break; \
+} while(0)
+#define Fi2 for (int i=0;i<2;++i)
+
+union Cmplx { float s[2]; double d[2]; float80 x[2]; };
 
 static bool
 cmplxpart(CComp *cm, union Cmplx *z, Type base, const Expr *src, int im) {
    assert(src->t == ENUMLIT);
    Expr tmp;
    if (!numcast(cm, base, &tmp, src)) return 0;
-   if (base.t == TYFLOAT) z->s[im] = tmp.fs;
-   else z->d[im] = tmp.fd;
+   TGDO(base, z->s[im] = tmp.fs,
+              z->d[im] = tmp.fd,
+              z->x[im] = *tmp.f80);
    return 1;
 }
 
@@ -329,16 +348,17 @@ static bool
 cmplxparts(CComp *cm, union Cmplx *z, const Expr *ex, Type tobase) {
    assert(iscomplex(ex->ty) && !iscomplex(tobase));
    Type sty = typechild(ex->ty);
-   Expr re = mkexpr(ENUMLIT, ex->span, sty, .u = 0), im = re;
-   if (ex->t == ENUMLIT) {
-      if (sty.t == TYFLOAT) im.fs = ex->fs;
-      else im.fd = ex->fd;
-   } else if (ex->t == ECMPLXLIT) {
-      if (sty.t == TYFLOAT) re.fs = ex->cfs[0], im.fs = ex->cfs[1];
-      else re.fd = ex->cfd[0], im.fd = ex->cfd[1];
-   } else {
-      return 0;
-   }
+   float80 zero = F80(0);
+   Expr re = mkexpr(ENUMLIT, ex->span, sty, ), im = re;
+   if (ex->t == ENUMLIT) TGDO(sty,
+      (re.fs = 0.0f, im.fs = ex->fs),
+      (re.fd = 0.0, im.fd = ex->fd),
+      (re.f80 = &zero, im.f80 = ex->f80));
+   else if (ex->t == ECMPLXLIT) TGDO(sty,
+      (re.fs = ex->cfs[0], im.fs = ex->cfs[1]),
+      (re.fd = ex->cfd[0], im.fd = ex->cfd[1]),
+      (re.f80 = &ex->f80[0], im.f80 = &ex->f80[1]));
+   else return 0;
    return cmplxpart(cm, z, tobase, &re, 0) && cmplxpart(cm, z, tobase, &im, 1);
 }
 
@@ -348,8 +368,9 @@ cmplxoperand(CComp *cm, union Cmplx *z, Expr *ex, Type base, enum evalmode mode)
    if (iscomplex(ex->ty)) return cmplxparts(cm, z, ex, base);
    assert(ex->t == ENUMLIT);
    if (!cmplxpart(cm, z, base, ex, 0)) return 0;
-   if (base.t == TYFLOAT) z->s[1] = 0.0f;
-   else z->d[1] = 0.0;
+   TGDO(base, z->s[1] = 0.0f,
+              z->d[1] = 0.0,
+              z->x[1] = F80(0));
    return 1;
 }
 
@@ -357,46 +378,38 @@ static bool
 binop(CComp *cm, union Cmplx *z, Expr *a, Expr *b, Type base, enum evalmode mode, enum exprkind op) {
    union Cmplx az, bz;
    bool ca = iscomplex(a->ty), cb = iscomplex(b->ty);
-   bool s = base.t == TYFLOAT;
    if (op != EADD && op != ESUB) /* TODO multiplicative. could use libantrt1 routines */
       return 0;
    if (!cmplxoperand(cm, &az, a, base, mode) || !cmplxoperand(cm, &bz, b, base, mode))
       return 0;
    if (!ca && cb) { /* real +/- complex */
       *z = bz;
-      if (s) {
-         z->s[0] = op == EADD ? az.s[0] + bz.s[0] : az.s[0] - bz.s[0];
-         z->s[1] = op == EADD ? bz.s[1] : -bz.s[1];
-      } else {
-         z->d[0] = op == EADD ? az.d[0] + bz.d[0] : az.d[0] - bz.d[0];
-         z->d[1] = op == EADD ? bz.d[1] : -bz.d[1];
-      }
+      TGDO(base, (z->s[0] = op == EADD ? az.s[0] + bz.s[0] : az.s[0] - bz.s[0],
+                  z->s[1] = op == EADD ? bz.s[1] : -bz.s[1]),
+                 (z->d[0] = op == EADD ? az.d[0] + bz.d[0] : az.d[0] - bz.d[0],
+                  z->d[1] = op == EADD ? bz.d[1] : -bz.d[1]),
+                 (z->x[0] = op == EADD ? f80add(az.x[0], bz.x[0]) : f80sub(az.x[0], bz.x[0]),
+                  z->x[1] = op == EADD ? bz.x[1] : f80neg(bz.x[1])));
    } else if (ca && !cb) { /* complex +/- real */
       *z = az;
-      if (s)
-         z->s[0] = op == EADD ? az.s[0] + bz.s[0] : az.s[0] - bz.s[0];
-      else
-         z->d[0] = op == EADD ? az.d[0] + bz.d[0] : az.d[0] - bz.d[0];
+      TGDO(base, z->s[0] = op == EADD ? az.s[0] + bz.s[0] : az.s[0] - bz.s[0],
+                 z->d[0] = op == EADD ? az.d[0] + bz.d[0] : az.d[0] - bz.d[0],
+                 z->x[0] = op == EADD ? f80add(az.x[0], bz.x[0]) : f80sub(az.x[0], bz.x[0]));
    } else { /* complex +/- complex */
-      if (s) {
-         z->s[0] = op == EADD ? az.s[0] + bz.s[0] : az.s[0] - bz.s[0];
-         z->s[1] = op == EADD ? az.s[1] + bz.s[1] : az.s[1] - bz.s[1];
-      } else {
-         z->d[0] = op == EADD ? az.d[0] + bz.d[0] : az.d[0] - bz.d[0];
-         z->d[1] = op == EADD ? az.d[1] + bz.d[1] : az.d[1] - bz.d[1];
-      }
+      TGDO(base, Fi2(z->s[i] = op == EADD ? az.s[i] + bz.s[i] : az.s[i] - bz.s[i]),
+                 Fi2(z->d[i] = op == EADD ? az.d[i] + bz.d[i] : az.d[i] - bz.d[i]),
+                 Fi2(z->x[i] = op == EADD ? f80add(az.x[i], bz.x[i]) : f80sub(az.x[i], bz.x[i])));
    }
    return 1;
 }
 
 static void
-mkcmplxexpr(Expr *ex, union Cmplx z) {
+mkcmplxexpr(CComp *cm, Expr *ex, union Cmplx z) {
    Type base = typechild(ex->ty), ty = ex->ty;
-   Span span = ex->span;
-   if (base.t == TYFLOAT)
-      *ex = mkexpr(ECMPLXLIT, span, ty, .cfs = {z.s[0], z.s[1]});
-   else
-      *ex = mkexpr(ECMPLXLIT, span, ty, .cfd = {z.d[0], z.d[1]});
+   *ex = mkexpr(ECMPLXLIT, ex->span, ty, );
+   TGDO(base, memcpy(ex->cfs, z.s, 2*4),
+              memcpy(ex->cfd, z.d, 2*8),
+              ex->f80 = anewcopyn(&cm->exarena, float80, z.x, 2));
 }
 
 bool
@@ -409,17 +422,16 @@ complexeval(CComp *cm, Expr *ex, enum evalmode mode) {
       return 1;
    case ECAST: /* real/complex -> complex, rounding to the target base */
       if (!cmplxoperand(cm, &w, ex->sub, base, mode)) return 0;
-      return mkcmplxexpr(ex, w), 1;
+      return mkcmplxexpr(cm, ex, w), 1;
    case ENEG:
       if (!cmplxoperand(cm, &w, ex->sub, base, mode)) return 0;
-      if (base.t == TYFLOAT)
-         w.s[0] = -w.s[0], w.s[1] = -w.s[1];
-      else
-         w.d[0] = -w.d[0], w.d[1] = -w.d[1];
-      return mkcmplxexpr(ex, w), 1;
+      TGDO(base, Fi2 w.s[i] = -w.s[i],
+                 Fi2 w.d[i] = -w.d[i],
+                 Fi2 w.x[i] = f80neg(w.x[i]));
+      return mkcmplxexpr(cm, ex, w), 1;
    default:
       if (!isbinop(ex->t) || !binop(cm, &w, &ex->sub[0], &ex->sub[1], base, mode, ex->t))
          return 0;
-      return mkcmplxexpr(ex, w), 1;
+      return mkcmplxexpr(cm, ex, w), 1;
    }
 }

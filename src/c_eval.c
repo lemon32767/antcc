@@ -4,7 +4,7 @@
 #include "u_endian.h"
 #include <limits.h>
 
-enum { TYF80 = -2 };
+#define TYF80 (-2)
 static int
 forcenumtype(enum typetag tt) {
    if (tt == TYLDOUBLE) return targ_ldblbits == 80 ? TYF80 : TYDOUBLE;
