@@ -196,7 +196,7 @@ mkfltcon_np(enum irclass k, double f) {
    switch (k) { default: assert(0);
    case KF32: return mkfltscon(f);
    case KF64: return mkfltdcon(f);
-   case KF80: return mkflt80con(fdtof80(f));
+   case KF80: return mkflt80con(F80(f));
    }
 }
 

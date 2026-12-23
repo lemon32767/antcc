@@ -154,7 +154,7 @@ load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar r2off,
          Instr ins = {0};
          Ref temp;
          switch (ins.cls = abi[i].ty.cls) {
-         default: assert(0);
+         default: assert(!"abi k?");
          case KI32: ins.op = Oloadu32; break;
          case KI64: ins.op = Oloadi64; break;
          case KF32: ins.op = Oloadf32; break;

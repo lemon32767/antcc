@@ -414,6 +414,7 @@ domem(int t, Block *blk, int curi) {
       killallmem(blk);
    } else if (oisload(ins->op)) {
       uint siz = loadstoresz(ins->op);
+      if (siz > 8) return t;
       MemComp cm;
       if (getmem(&cm, ins->l, siz, blk)) {
          if (cm.n == 1)
@@ -424,6 +425,7 @@ domem(int t, Block *blk, int curi) {
       putmem(blk, ins->l, ins->cls, siz, mkref(RTMP, t), 0, siz);
    } else if (oisstore(ins->op)) {
       int siz = loadstoresz(ins->op);
+      if (siz > 8) return killallmem(blk), t;
       killmem(blk, ins->l, siz);
       putmem(blk, ins->l, loadstorecls(ins->op), siz, ins->r, 0, siz);
    } else if (ins->op == Ocall) {

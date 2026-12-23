@@ -1900,9 +1900,10 @@ x87stackify(Function *fn) {
             ins->cls = scls[ins->op-Ostorei32];
             ins->op = O_fstp;
             if (fpu->n < 8) {
-               insertinstr(blk, i++, mkinstr1(O_fld, KF80, stR(reg2stk(fn, blk, &i, fpu, src2, 0))));
+               int s = reg2stk(fn, blk, &i, fpu, src2, 0);
+               insertinstr(blk, i++, mkinstr1(O_fld, KF80, stR(s)));
             } else {
-               assert(ins->cls == KF80 && "oops");
+               assert(ins->op == Ostoref80 && "oops");
                bringtotop(fn, blk, &i, fpu, src2);
                insertinstr(blk, ++i, mkinstr1(O_fld, KF80, ins->l));
             }

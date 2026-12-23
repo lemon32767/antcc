@@ -21,10 +21,12 @@ typedef struct float80 {
 
 #if NATIVE_F80_LDBL
 #define F80(x) ((float80){x})
-#define fdtof80(x) F80(x)
-#define fstof80(x) F80(x)
 #define f80tofd(x) ((double)(x).ld)
 #define f80tofs(x) ((float)(x).ld)
+#define f80toi(x)  ((int)((x).ld))
+#define f80tou(x)  ((uint)((x).ld))
+#define f80tol(x)  ((s64int)((x).ld))
+#define f80toul(x) ((u64int)((x).ld))
 #define f80add(a,b) F80((a).ld + (b).ld)
 #define f80sub(a,b) F80((a).ld - (b).ld)
 #define f80mul(a,b) F80((a).ld * (b).ld)

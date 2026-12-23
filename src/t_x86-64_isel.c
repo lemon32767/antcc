@@ -125,7 +125,7 @@ Begin:
             /* x87 can take f32/f64 mem args in f80 ops */
             float80 h = flt80conval(con);
             double d;
-            if (0&&f80equ(h, fdtof80(d = f80tofd(h)))) { /* lossless narrowing? */
+            if (0&&f80equ(h, F80(d = f80tofd(h)))) { /* lossless narrowing? */
                con->cls = KF64, con->fd = d;
                *r = insertinstr(blk, (*curi)++, mkinstr1(Oloadf64, KF80, xcon2dat(con, 0)));
             } else {
