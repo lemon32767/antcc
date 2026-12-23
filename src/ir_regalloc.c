@@ -126,14 +126,7 @@ emitmove(Function *fn, enum irclass k, Alloc dst, Alloc src, Block *blk, int cur
       return;
    }
    if (src.t == ASTACK) {
-      switch (mv.cls = k) {
-      default: assert(0);
-      case KI32: mv.op = Oloads32; break;
-      case KI64: mv.op = Oloadi64; break;
-      case KPTR: mv.op = targ_64bit ? Oloadi64 : Oloads32; break;
-      case KF32: mv.op = Oloadf32; break;
-      case KF64: mv.op = Oloadf64; break;
-      }
+      mv.op = cls2load[mv.cls = k];
       if (dst.t == AREG)
          reg = dst.a;
       else
@@ -195,16 +188,8 @@ pmrec(PMState *pms, int i, Block *blk, int curi, enum irclass *kwide) {
                (Instr){Oswap, k, .f=INSKEEP,
                         .l = mkref(RREG, reg.a), .r = mkref(RREG, regtmp.a)});
          emitmove(pms->fn, k, stk, regtmp, blk, curi++);
-      } else { /* stack-stack.. */
-         /* FIXME using scratch gpr and fpr for this is hackish */
-         assert(pm->src.t == ASTACK && pm->dst.t == ASTACK);
-         assert(mctarg->nrf >= 2);
-         int r1 = mctarg->rf[0].scratch, r2 = mctarg->rf[1].scratch;
-         enum irclass k1 = siz2intcls[cls2siz[k]], k2 = KF32 + (cls2siz[k] == 8);
-         emitmove(pms->fn, k1, areg(r1), pm->src, blk, curi++);
-         emitmove(pms->fn, k2, areg(r2), pm->dst, blk, curi++);
-         emitmove(pms->fn, k1, pm->dst, areg(r1), blk, curi++);
-         emitmove(pms->fn, k2, pm->src, areg(r2), blk, curi++);
+      } else { /* stack<>stack.. should be unreachable because stack slots aren't reused */
+         assert(!"stack<>stack swap!?");
       }
       break;
    case PMTOMOVE:
@@ -966,17 +951,22 @@ static Alloc
 allocstk(RegAlloc *ra, enum irclass k) {
    int s;
    assert(ra->stktop8 < (1<<ALLOCSLOTBITS) && "stack frame too big");
-   if (cls2siz[k] == 8) {
+   switch (cls2siz[k]) { default: assert(!"ksiz");
+   case 16:
+      { Alloc a = allocstk(ra, KI64); allocstk(ra, KI64); return a; }
+   case 8:
       s = ra->stktop8;
       if (ra->stktop4 == s)
          ra->stktop4 += 2;
       ra->stktop8 += 2;
-   } else {
+      break;
+   case 4:
       s = ra->stktop4;
       if (ra->stktop4 == ra->stktop8)
          ra->stktop4 += 1, ra->stktop8 += 2;
       else
          ra->stktop4 = ra->stktop8;
+      break;
    }
    return astack(s);
 }

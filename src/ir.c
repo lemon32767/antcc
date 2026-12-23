@@ -15,7 +15,7 @@ uchar cls2load[] = {
    [KI32] = Ostorei32, [KI64] = Ostorei64, [KPTR] = -1,
    [KF32] = Ostoref32, [KF64] = Ostoref64, [KF80] = Ostoref80,
 };
-const uchar siz2intcls[] = { [1] = KI32, [2] = KI32, [4] = KI32, [8] = KI64 };
+const uchar siz2intcls[] = { [1] = KI32, [2] = KI32, [4] = KI32, [8] = KI64, [16] = 0 };
 const uchar _loadstoreszcls[] = {
    [Oloads8  - Oloads8] = 0|KI32<<4, [Oloadu8  - Oloads8] = 0|KI32<<4,
    [Oloads16 - Oloads8] = 1|KI32<<4, [Oloadu16 - Oloads8] = 1|KI32<<4,
