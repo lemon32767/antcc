@@ -80,34 +80,38 @@ foldint(enum op op, enum irclass k, Ref lr, Ref rr) {
    return mkintcon(k, x);
 }
 
-#define DEF_FOLDFLT(t,type,k)                             \
-static Ref                                                \
-foldflt##t(enum op op, Ref lr, Ref rr) {                  \
-   int xi;                                                \
-   type x, l = fltconval_np(lr), r = fltconval_np(rr);    \
-   switch (op) {                                          \
-   case Ocopy: x = l; break;                              \
-   case Oneg:  x = -l; break;                             \
-   case Ocvtf32f: x = (float)l; break;                    \
-   case Ocvtf64f: x = (float)l; break;                    \
-   case Ocvtf80f: x = f80tof##t(flt80convalr(lr)); break; \
-   case Ocvts32f: x = (int)intconval(lr); break;          \
-   case Ocvtu32f: x = (uint)intconval(lr); break;          \
-   case Ocvts64f: x = (s64int)intconval(lr); break;       \
-   case Ocvtu64f: x = (u64int)intconval(lr); break;       \
-   case Oadd: x = l + r; break;                           \
-   case Osub: x = l - r; break;                           \
-   case Omul: x = l * r; break;                           \
-   case Odiv: x = l / r; break;                           \
-   case Oequ: xi = l == r; goto Cmp;                      \
-   case Oneq: xi = l != r; goto Cmp;                      \
-   case Olth: xi = l < r; goto Cmp;                       \
-   case Ogth: xi = l > r; goto Cmp;                       \
-   case Olte: xi = l <= r; goto Cmp;                      \
-   case Ogte: xi = l >= r; Cmp: return mkref(RICON, xi);  \
-   default: assert(!"op?");                               \
-   }                                                      \
-   return mkfltcon_np(k, x);                              \
+#define DEF_FOLDFLT(t,type,k)                                 \
+static Ref                                                    \
+foldflt##t(enum op op, Ref lr, Ref rr) {                      \
+   int xi;                                                    \
+   type x, l, r;                                              \
+   switch (op) {                                              \
+   case Ocopy: return lr;                                     \
+   case Ocvts32f: x = (int)intconval(lr); goto Done;          \
+   case Ocvtu32f: x = (uint)intconval(lr); goto Done;         \
+   case Ocvts64f: x = (s64int)intconval(lr); goto Done;       \
+   case Ocvtu64f: x = (u64int)intconval(lr); goto Done;       \
+   case Ocvtf80f: x = f80tof##t(flt80convalr(lr)); goto Done; \
+   default: break;                                            \
+   }                                                          \
+   l = fltconval_np(lr), r = fltconval_np(rr);                \
+   switch (op) {                                              \
+   case Oneg:  x = -l; break;                                 \
+   case Ocvtf32f: x = (float)l; break;                        \
+   case Ocvtf64f: x = (float)l; break;                        \
+   case Oadd: x = l + r; break;                               \
+   case Osub: x = l - r; break;                               \
+   case Omul: x = l * r; break;                               \
+   case Odiv: x = l / r; break;                               \
+   case Oequ: xi = l == r; goto Cmp;                          \
+   case Oneq: xi = l != r; goto Cmp;                          \
+   case Olth: xi = l < r; goto Cmp;                           \
+   case Ogth: xi = l > r; goto Cmp;                           \
+   case Olte: xi = l <= r; goto Cmp;                          \
+   case Ogte: xi = l >= r; Cmp: return mkref(RICON, xi);      \
+   default: assert(!"op?");                                   \
+   }                                                          \
+Done: return mkfltcon_np(k, x);                               \
 }
 DEF_FOLDFLT(s,float,KF32) DEF_FOLDFLT(d,double,KF64)
 static Ref
@@ -115,31 +119,30 @@ foldflt80(enum op op, Ref lr, Ref rr) {
    int xi;
 
    float80 x, l, r;
-   switch (op) {
+   switch (op) { default: break;
+   case Ocopy: return lr;
    case Ocvtf32f:
    case Ocvtf64f: return mkflt80con(F80(fltconval_np(lr)));
-   case Ocvts32f: x = F80((int)intconval(lr)); break;
-   case Ocvtu32f: x = F80((uint)intconval(lr)); break;
-   case Ocvts64f: x = F80((s64int)intconval(lr)); break;
-   case Ocvtu64f: x = F80((u64int)intconval(lr)); break;
-   default:
-      l = flt80convalr(lr), r = flt80convalr(rr);
-      switch (op) {
-      case Ocopy: x = l; break;
-      case Oneg: x = f80neg(l); break;
-      case Oadd: x = f80add(l, r); break;
-      case Osub: x = f80sub(l, r); break;
-      case Omul: x = f80mul(l, r); break;
-      case Odiv: x = f80div(l, r); break;
-      case Oequ: xi = f80equ(l, r); goto Cmp;
-      case Oneq: xi = !f80equ(l, r); goto Cmp;
-      case Olth: xi = f80lth(l, r); goto Cmp;
-      case Ogth: xi = f80gth(l, r); goto Cmp;
-      case Olte: xi = f80lte(l, r); goto Cmp;
-      case Ogte: xi = f80gte(l, r); Cmp: return mkref(RICON, xi);
-      default: assert(!"op?");
-      }
+   case Ocvts32f: x = F80((int)intconval(lr)); goto Done;
+   case Ocvtu32f: x = F80((uint)intconval(lr)); goto Done;
+   case Ocvts64f: x = F80((s64int)intconval(lr)); goto Done;
+   case Ocvtu64f: x = F80((u64int)intconval(lr)); goto Done;
    }
+   l = flt80convalr(lr), r = flt80convalr(rr);
+   switch (op) { default: assert(!"op?");
+   case Oneg: x = f80neg(l); break;
+   case Oadd: x = f80add(l, r); break;
+   case Osub: x = f80sub(l, r); break;
+   case Omul: x = f80mul(l, r); break;
+   case Odiv: x = f80div(l, r); break;
+   case Oequ: xi = f80equ(l, r); goto Cmp;
+   case Oneq: xi = !f80equ(l, r); goto Cmp;
+   case Olth: xi = f80lth(l, r); goto Cmp;
+   case Ogth: xi = f80gth(l, r); goto Cmp;
+   case Olte: xi = f80lte(l, r); goto Cmp;
+   case Ogte: xi = f80gte(l, r); Cmp: return mkref(RICON, xi);
+   }
+Done:
    return mkflt80con(x);
 }
 
