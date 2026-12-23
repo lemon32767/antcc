@@ -524,9 +524,10 @@ enum f80scratchslot { F80CVTSCRATCH, F80CWSAVE, F80CWSCRATCH };
 static Ref
 f80scratch(Function *fn, enum f80scratchslot i) {
    if (f80scratchslots[i] == -1) {
-      static const char sz[] = {8,2,2};
-      f80scratchslots[i] = fn->stksiz = alignup(fn->stksiz, sz[i]);
-      fn->stksiz += sz[i];
+      f80scratchslots[0] = fn->stksiz = alignup(fn->stksiz, 8);
+      f80scratchslots[1] = fn->stksiz + 8;
+      f80scratchslots[2] = fn->stksiz + 10;
+      fn->stksiz += 12;
    }
    return mkref(RSTACK, f80scratchslots[i]);
 }
@@ -534,23 +535,17 @@ f80scratch(Function *fn, enum f80scratchslot i) {
 /* save FPU control word, and modify it to set the rounding mode to round to zero */
 static void
 pushfpucw(Function *fn, Block *blk, int *curi) {
-   /* <once after prologue>:
-    *   fnstcw WORD PTR [save]
-    *   movzx t, WORD PTR [save]
-    *   or t, 0x0C00    ; RTZ
-    *   mov WORD PTR [cwscratch], t
-    * <here>:
-    *   fldcw WORD PTR [cwscratch]
+   /* fnstcw WORD PTR [save]
+    * movzx t, WORD PTR [save]
+    * or t, 0x0C00    ; RTZ
+    * mov WORD PTR [cwscratch], t
+    * fldcw WORD PTR [cwscratch]
     */
-   if (f80scratchslots[F80CWSCRATCH] == -1) {
-      Block *e = fn->entry;
-      int i = e->ins.n;
-      insertinstr(e, i++, mkinstr1(O_fnstcw, 0, f80scratch(fn, F80CWSAVE)));
-      Ref t = insertinstr(e, i++, mkinstr1(Oloadu16, KI32, f80scratch(fn, F80CWSAVE)));
-      t = insertinstr(e, i++, mkinstr2(Oior, KI32, t, mkintcon(KI32, 0x0C00)));
-      instrtab[t.i].f = INS2ADDR;
-      insertinstr(e, i++, mkinstr1(Ostorei16, 0, f80scratch(fn, F80CWSCRATCH), t));
-   }
+   insertinstr(blk, (*curi)++, mkinstr1(O_fnstcw, 0, f80scratch(fn, F80CWSAVE)));
+   Ref t = insertinstr(blk, (*curi)++, mkinstr1(Oloadu16, KI32, f80scratch(fn, F80CWSAVE)));
+   t = insertinstr(blk, (*curi)++, mkinstr2(Oior, KI32, t, mkintcon(KI32, 0x0C00)));
+   instrtab[t.i].f = INS2ADDR;
+   insertinstr(blk, (*curi)++, mkinstr1(Ostorei16, 0, f80scratch(fn, F80CWSCRATCH), t));
    insertinstr(blk, (*curi)++, mkinstr1(O_fldcw, 0, f80scratch(fn, F80CWSCRATCH)));
 }
 
