@@ -254,6 +254,7 @@ bool
 clseqlrefcls(enum irclass k, Ref r) {
    if (r.t == RICON && kisint(k)) return 1;
    if (r.bits == UNDREF.bits) return 1;
+   if (kisflt(k) && r.bits == ZEROREF.bits) return 1;
    return irclseql0(k, irrefcls(r));
 }
 
