@@ -551,11 +551,11 @@ relationalcheck(const Expr *a, const Expr *b) {
 
 /* folding where a constant expression is required as an extension, with a warning */
 bool
-eval2xintcon(Expr *ex) {
+eval2xintcon(CComp *cm, Expr *ex) {
    if (!isint(ex->ty)) return 0;
    if (ex->t == ENUMLIT) return 1;
-   if (eval(ex, EVINTCONST)) return ex->t == ENUMLIT;
-   if (eval(ex, EVFOLD)) {
+   if (eval(cm, ex, EVINTCONST)) return ex->t == ENUMLIT;
+   if (eval(cm, ex, EVFOLD)) {
       warn(&ex->span, "expression is not a integer constant expression; "
                       "folding it here is an extension");
       return ex->t == ENUMLIT;
@@ -568,7 +568,7 @@ isnullpo(const Expr *ex) {
    while (ex->t == ECAST && ex->ty.bits == voidptr.bits)
       ex = ex->sub;
    if (iszero(*ex)) return 1;
-   return eval((Expr *)ex, EVINTCONST) /* GNU extension. should we warn? */
+   return eval(NULL, (Expr *)ex, EVINTCONST) /* GNU extension. should we warn? */
        && iszero(*ex);
 }
 
@@ -1711,7 +1711,7 @@ iniwrite(CComp *cm, InitParser *ip, uint off, uint bitsiz, uint bitoff, Type ty,
          if (ex->ty.bits != ty.bits && ty.t != TYPTR) {
             tmp = mkexpr(ECAST, ex->span, ty, .sub = ex);
             e = &tmp;
-            assert(eval(e, EVSTATICINI));
+            assert(eval(cm, e, EVSTATICINI));
             if (e->t == ECMPLXLIT) goto Cmplx;
             assert(e->t == ENUMLIT);
          }
@@ -1739,7 +1739,7 @@ iniwrite(CComp *cm, InitParser *ip, uint off, uint bitsiz, uint bitoff, Type ty,
          if (ex->ty.bits != ty.bits && ty.t != TYPTR) {
             tmp = mkexpr(ECAST, ex->span, ty, .sub = ex);
             e = &tmp;
-            assert(eval(e, EVSTATICINI));
+            assert(eval(cm, e, EVSTATICINI));
             assert(e->t == ECMPLXLIT);
          }
          switch (siz) {
@@ -1795,7 +1795,7 @@ iniwriterec(CComp *cm, InitParser *ip, uint off, Expr *ex) {
    assert(ex->t == EINIT);
    for (InitElem *v = ex->init->vals; v; v = v->next) {
       if (v->ex.t == EINIT) iniwriterec(cm, ip, off + v->off, &v->ex);
-      else if (ip->ev && !eval(&v->ex, ip->ev) && ip->ev != EVFOLD) return 0;
+      else if (ip->ev && !eval(cm, &v->ex, ip->ev) && ip->ev != EVFOLD) return 0;
       else iniwrite(cm, ip, off + v->off, v->bitsiz, v->bitoff, v->ex.ty, &v->ex);
    }
    return 1;
@@ -1897,7 +1897,7 @@ Retry:
          if (targ.bits == ex.ty.bits && ex.t == EINIT) {
             if (!iniwriterec(cm, ip, ip->sub->off + off, &ex))
                goto CannotEval;
-         } else if (ip->ev && !eval(&ex, ip->ev) && ip->ev != EVFOLD) {
+         } else if (ip->ev && !eval(cm, &ex, ip->ev) && ip->ev != EVFOLD) {
          CannotEval:
             error(&ex.span, "cannot evaluate expression statically");
          } else {
@@ -1969,7 +1969,7 @@ designators(InitParser *ip, CComp *cm, bool eql) {
          if (expect(cm, ']', NULL)) joinspan(&span.ex, tk.span.ex);
          if (ip->sub->ty.t != TYARRAY)
             error(&ex.span, "array designator used with non-array type '%ty'", ip->sub->ty);
-         if (!eval2xintcon(&ex))
+         if (!eval2xintcon(cm, &ex))
             error(&ex.span, "array designator index is not an integer constant");
          else if (issigned(ex.ty) && ex.i < 0)
             error(&ex.span, "negative array designator index");
@@ -2064,7 +2064,7 @@ initializer(CComp *cm, Type *ty, uint align, enum evalmode ev, enum symflags sym
          if (!iniwriterec(cm, ip, 0, &ex))
             goto CannotEval;
       } else {
-         if (ev && !eval(&ex, ev) && ev != EVFOLD) CannotEval:
+         if (ev && !eval(cm, &ex, ev) && ev != EVFOLD) CannotEval:
             error(&ex.span, "cannot evaluate expression statically");
          else if (ev == EVSTATICINI || !isscalar(*ty))
             iniwrite(cm, ip, 0, 0, 0, *ty, &ex);
@@ -2347,7 +2347,7 @@ parse1attr(CComp *cm, Attrs *attr, Token *tk) {
    case ATTRaligned:
       if (nparam > 1) goto BadArgs;
       else if (nparam == 1) {
-         if (eval2xintcon(&params[0])) {
+         if (eval2xintcon(cm, &params[0])) {
             if (params[0].u && (!ispo2(params[0].u) || params[0].u > CMAXALIGN))
                error(&params[0].span, "invalid alignment %'ld", params[0].i);
             else
@@ -2505,7 +2505,7 @@ parseagg(CComp *cm, enum typetag tt, internstr name, int id) {
                error(&decl.span, "bit-field '%s' has non-integer type '%ty'", name, decl.ty);
             } else if (!isint(ex.ty)) {
                error(&ex.span, "integer constant expression has non-integer type '%ty'", decl.ty);
-            } else if (!eval2xintcon(&ex)) {
+            } else if (!eval2xintcon(cm, &ex)) {
                error(&ex.span, "cannot evaluate integer constant expression");
             } else if (ex.i < 0) {
                error(&ex.span, "bit-field '%s' has negative width '%ld'", name, ex.i);
@@ -2689,7 +2689,7 @@ parseenum(CComp *cm, internstr name, const Span *span, int id, enum typetag base
       attrspec(cm, &decl.attr);
       if (match(cm, NULL, '=') || (peek(cm, NULL) == TKNUMLIT && !expect(cm, '=', NULL))) {
          Expr ex = expr(cm);
-         if (eval2xintcon(&ex)) {
+         if (eval2xintcon(cm, &ex)) {
             iota = ex.i;
             if (ex.ty.t != constty.t)
                inttyminmax(&tymin, &tymax, ex.ty.t);
@@ -2946,7 +2946,7 @@ alignasspec(CComp *cm) {
    } else {
       /* _Alignas ( <const-expr> )  */
       Expr ex = expr(cm);
-      if (!eval2xintcon(&ex)) {
+      if (!eval2xintcon(cm, &ex)) {
          error(&ex.span, "alignment is not an integer constant");
       } else if (ex.u && (!ispo2(ex.u) || ex.u > CMAXALIGN)) {
          error(&ex.span, "invalid alignment %'ld", ex.i);
@@ -3455,7 +3455,7 @@ declarator(DeclState *st, CComp *cm, Span span0, Attrs attr0, uint align) {
                   /* simulate unk-size VLA with a count of one, which is also what GCC seems to do */
                   decl.ty = mkvlarrtype(decl.ty, decl.qual, typesizeref(decl.ty).bits);
                }
-            } else if (vlaok && isint(ex->ty) && (!eval(ex, EVFOLD) || isvla(decl.ty))) {
+            } else if (vlaok && isint(ex->ty) && (!eval(cm, ex, EVFOLD) || isvla(decl.ty))) {
                /* VLA */
                if (cm->fn) {
                   Ref n = scalarcvt(cm->fn, mktype(targ_sizetype), ex->ty, compileexpr(cm->fn, ex, 0));
@@ -3469,7 +3469,7 @@ declarator(DeclState *st, CComp *cm, Span span0, Attrs attr0, uint align) {
                }
             } else {
                uint n = 0, z;
-               if (!eval2xintcon(ex)) {
+               if (!eval2xintcon(cm, ex)) {
                   error(&ex->span, "array length is not an integer constant");
                } else if (issigned(ex->ty) && ex->i < 0) {
                   error(&ex->span, "array length is negative");
@@ -3570,7 +3570,7 @@ pstaticassert(CComp *cm, Span *span) {
    joinspan(&span->ex, tk.span.ex);
    if (!msg.t && ccopt.cstd == STDC11)
       warn(span, "static assert without message is a C23 extension");
-   if (!eval2xintcon(&ex)) {
+   if (!eval2xintcon(cm, &ex)) {
       error(&ex.span, "static assert expression is not an integer constant");
    } else if (iszero(ex)) {
       if (msg.t)
@@ -4338,12 +4338,13 @@ arithbinop(Function *fn, enum op op, enum typetag tt, Ref l, Ref r) {
 
 bool
 knowntruthy(bool *t, Expr *ex) {
-   if (!eval(ex, EVFOLD)) return 0;
+   if (!eval(NULL, ex, EVFOLD)) return 0;
 
    switch (ex->t) {
    default: assert(0 && "!scalar?");
    case ENUMLIT:
-      *t = isflt(ex->ty) ? (ex->ty.t == TYFLOAT ? ex->fs : ex->fd) != 0.0
+      *t = ex->ty.t==TYLDOUBLE&&targ_ldblbits==80 ? !f80equ(*ex->f80, F80(0))
+                         : isflt(ex->ty) ? (ex->ty.t == TYFLOAT ? ex->fs : ex->fd) != 0.0
                          : ex->u != 0;
       break;
    case ESTRLIT: case ESSYMREF:
@@ -4948,12 +4949,12 @@ stmt(CComp *cm, Ref *stmtexprval, Type *stmtexprty) {
          /* case <expr> ':' */
          if (!cm->switchstmt) error(&tk.span, "'case' outside of switch statement");
          ex = constantexpr(cm);
-         if (!eval2xintcon(&ex))
+         if (!eval2xintcon(cm, &ex))
             error(&ex.span, "not an integer constant expression");
          else if (cm->switchstmt && ex.ty.bits != cm->switchstmt->condtype.bits) {
             Expr tmp = ex;
             ex = mkexpr(ECAST, ex.span, cm->switchstmt->condtype, .sub = &tmp);
-            bool ok = eval2xintcon(&ex);
+            bool ok = eval2xintcon(cm, &ex);
             assert(ok && "cast const int?");
             if (ex.i != tmp.i)
                warn(&ex.span, "overflow converting case value to switch condition type");

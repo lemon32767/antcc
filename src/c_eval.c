@@ -7,7 +7,7 @@
 enum { TYF80 = -2 };
 static int
 forcenumtype(enum typetag tt) {
-   if (tt == TYLDOUBLE) return targ_ldblbits == 80 ? TYDOUBLE : TYF80;
+   if (tt == TYLDOUBLE) return targ_ldblbits == 80 ? TYF80 : TYDOUBLE;
    if (tt == TYPTR) return targ_64bit ? TYUVLONG : TYUINT;
    return tt;
 }
@@ -37,6 +37,7 @@ numcast(CComp *cm, Type ty, Expr *dst, const Expr *src) {
    Expr tmp;
    if (src == dst) tmp = *src, src = &tmp;
 
+   if (td == TYF80 && !cm) return 0;
    assert(src->t == ENUMLIT);
 #define TT(d,s) (td == d && ts == s)
    if (!ts || !td) return 0;
@@ -54,13 +55,13 @@ numcast(CComp *cm, Type ty, Expr *dst, const Expr *src) {
    else if (TT(TYF80, TYUVLONG)) dst->f80 = f80dup(cm, F80(src->u));
    else if (td == TYFLOAT) dst->fs = src->i;
    else if (td == TYDOUBLE) dst->fd = src->i;
-   else if (td == TYDOUBLE) dst->f80 = f80dup(cm, F80(src->i));
+   else if (td == TYF80) dst->f80 = f80dup(cm, F80(src->i));
    else if (TT(TYUVLONG, TYFLOAT)) dst->u = src->fs;
    else if (TT(TYUVLONG, TYDOUBLE)) dst->u = src->fd;
    else if (TT(TYUVLONG, TYF80)) dst->u = f80toul(*src->f80);
    else if (TT(TYBOOL, TYFLOAT)) dst->i = (bool) src->fs;
    else if (TT(TYBOOL, TYDOUBLE)) dst->i = (bool) src->fd;
-   else if (TT(TYBOOL, TYF80)) dst->i = f80equ(*src->f80, F80(0));
+   else if (TT(TYBOOL, TYF80)) dst->i = !f80equ(*src->f80, F80(0));
    else if (ts == TYFLOAT) { isrc = src->fs; goto Narrow; }
    else if (ts == TYDOUBLE) { isrc = src->fd; goto Narrow; }
    else if (ts == TYF80) { isrc = f80tol(*src->f80); goto Narrow; }
@@ -92,7 +93,7 @@ lit2ssym(Expr *ex) {
 }
 
 static Expr
-staticaddrof(Expr *ex, enum evalmode mode) {
+staticaddrof(CComp *cm, Expr *ex, enum evalmode mode) {
    Expr ret = { .ty = mkptrtype(ex->ty, ex->qual), .span = ex->span };
    if (ex->t == ESYM && ex->ty.t < NTYPETAG) {
       const Decl *decl = &declsbuf.p[ex->decl];
@@ -103,9 +104,9 @@ staticaddrof(Expr *ex, enum evalmode mode) {
          ret.ssym.func = decl->ty.t == TYFUNC;
          ret.ssym.local = (decl->scls & SCSTATIC) || decl->isdef;
       }
-   } else if (ex->t == EDEREF && eval(ex->sub, EVSTATICINI)) {
+   } else if (ex->t == EDEREF && eval(cm, ex->sub, EVSTATICINI)) {
       ret = *ex->sub;
-   } else if (ex->t == EGETF && (ret = staticaddrof(ex->sub, mode)).t) {
+   } else if (ex->t == EGETF && (ret = staticaddrof(cm, ex->sub, mode)).t) {
       if (ret.t == ESSYMREF) {
          ex->t = ESSYMREF;
          s64int off = (s64int) ret.ssym.off + ex->fld.off;
@@ -165,28 +166,28 @@ unop(CComp *cm, Expr *ex, enum evalmode mode) {
          else if (csiz == 2) ex->u = ((short *)p)[off];
          else if (csiz == 4) ex->u = ((int *)p)[off];
          return 1;
-      } else if (sub->t == EADD && sub->sub[0].t == ESTRLIT && eval(&sub->sub[1], EVINTCONST)) {
+      } else if (sub->t == EADD && sub->sub[0].t == ESTRLIT && eval(cm, &sub->sub[1], EVINTCONST)) {
          /*  "s"[0]  */
          assert(sub->sub[1].t == ENUMLIT && isint(sub->sub[1].ty));
          off = sub->sub[1].u;
          p = sub->sub[0].s.p, len = sub->sub[0].s.n;
          csiz = typesize(typechild(sub->sub[0].ty));
          goto StrRead;
-      } else if (sub->t == EADD && sub->sub[1].t == ESTRLIT && eval(&sub->sub[0], EVINTCONST)) {
+      } else if (sub->t == EADD && sub->sub[1].t == ESTRLIT && eval(cm, &sub->sub[0], EVINTCONST)) {
          /*  0["s"]  */
          assert(sub->sub[0].t == ENUMLIT && isint(sub->sub[0].ty));
          off = sub->sub[0].u;
          p = sub->sub[1].s.p, len = sub->sub[1].s.n;
          csiz = typesize(typechild(sub->sub[1].ty));
          goto StrRead;
-      } else if (ex->ty.t == TYARRAY && eval(sub, mode)) {
+      } else if (ex->ty.t == TYARRAY && eval(cm, sub, mode)) {
          sub->ty = ex->ty;
          *ex = *sub;
          return 1;
       } else return 0;
    } else if (ex->t == EADDROF) {
       assert(ex->ty.t == TYPTR);
-      ex2 = staticaddrof(ex->sub, mode);
+      ex2 = staticaddrof(cm, ex->sub, mode);
       if (!ex2.t) return 0;
       ex2.span = ex->span;
       ex2.ty = ex->ty;
@@ -196,7 +197,7 @@ unop(CComp *cm, Expr *ex, enum evalmode mode) {
       /* <lvalue>.memb -> is an address lvalue if 'memb' is of array type */
       if (ex->ty.t == TYARRAY) {
          Expr ex2;
-         if ((ex2 = staticaddrof(ex->sub, mode)).t) {
+         if ((ex2 = staticaddrof(cm, ex->sub, mode)).t) {
             if (ex2.t == ENUMLIT) {
                ex->t = ENUMLIT;
                ex->u = ex2.u + ex->fld.off;
@@ -214,7 +215,7 @@ unop(CComp *cm, Expr *ex, enum evalmode mode) {
       }
       return 0;
    }
-   if (!eval(sub, mode)) {
+   if (!eval(cm, sub, mode)) {
       if (mode == EVINTCONST && isint(ex->ty) && ex->t == ECAST && isflt(sub->ty) && sub->t == ENUMLIT) {
          /* C11 allows 'float constants that are the immediate operands of casts' as
           * integer constant expressions */
@@ -237,7 +238,7 @@ unop(CComp *cm, Expr *ex, enum evalmode mode) {
          *ex = *sub;
          return 1;
       }
-      if (ex->ty.t == TYVOID) return eval(ex->sub, mode);
+      if (ex->ty.t == TYVOID) return eval(cm, ex->sub, mode);
       break;
    case EPLUS:
       break;
@@ -245,8 +246,10 @@ unop(CComp *cm, Expr *ex, enum evalmode mode) {
       if (sub->t != ENUMLIT) return 0;
       if (isint(sub->ty)) sub->u = -sub->u;
       else if (sub->ty.t == TYFLOAT) sub->fs = -sub->fs;
-      else if (forcenumtype(sub->ty.t) == TYF80) sub->f80 = f80dup(cm, f80neg(*sub->f80));
-      else assert(isflt(sub->ty)), sub->fd = -sub->fd;
+      else if (forcenumtype(sub->ty.t) == TYF80) {
+         if (!cm) return 0;
+         sub->f80 = f80dup(cm, f80neg(*sub->f80));
+      } else assert(isflt(sub->ty)), sub->fd = -sub->fd;
       break;
    case ECOMPL:
       if (sub->t != ENUMLIT) return 0;
@@ -260,21 +263,21 @@ unop(CComp *cm, Expr *ex, enum evalmode mode) {
    default:
       return 0;
    }
-   if (sub->t != ENUMLIT || !numcast(ex->ty, ex, sub)) return 0;
+   if (sub->t != ENUMLIT || !numcast(cm, ex->ty, ex, sub)) return 0;
    return 1;
 }
 
 static bool
 binop(CComp *cm, Expr *ex, enum evalmode mode) {
    Expr *a = &ex->sub[0], *b = &ex->sub[1];
-   if (!eval(a, mode)) return 0;
+   if (!eval(cm, a, mode)) return 0;
    Type opty;
    if (in_range(ex->t, EADD, ESHR))
       opty = ex->ty;
    else /* compare, logical, set (result type != operation type) */
       opty = cvtarith(a->ty, b->ty);
    if (isstaticlval(a, mode)) {
-      if ((ex->t == EADD || ex->t == ESUB) && eval(b, mode) && b->t == ENUMLIT) {
+      if ((ex->t == EADD || ex->t == ESUB) && eval(cm, b, mode) && b->t == ENUMLIT) {
          assert(isint(b->ty));
          assert(in_range(a->ty.t, TYPTR, TYARRAY));
          if (a->t == ESTRLIT) {
@@ -293,12 +296,13 @@ binop(CComp *cm, Expr *ex, enum evalmode mode) {
 
    enum { U = 0, S = 1<<8, FS = 1<<9, FD = 1<<10, FX = 1<<11 };
    enum typetag tt = forcenumtype(opty.t);
-   int op = issignedt(tt)<<8 | (tt == TYFLOAT)<<9 | (tt == TYDOUBLE)<<10 |
-            ex->t            | (tt == TYLDOUBLE)<<11;
+   if (tt == TYF80 && !cm) return 0;
+   int op = (isintt(tt) && issignedt(tt))<<8 | (tt == TYFLOAT)<<9
+          | (tt == TYDOUBLE)<<10 | (tt == TYF80)<<11 | ex->t;
    bool c;
    if (ex->t != ELOGAND && ex->t != ELOGIOR) {
-      if (!numcast(opty, a, a)) return 0;
-      if (!eval(b, mode) || !numcast(opty, b, b)) return 0;
+      if (!numcast(cm, opty, a, a)) return 0;
+      if (!eval(cm, b, mode) || !numcast(cm, opty, b, b)) return 0;
    }
    switch (op) {
    case EADD|U:
@@ -317,11 +321,13 @@ binop(CComp *cm, Expr *ex, enum evalmode mode) {
                 break;
    case ESUB|FS: a->fs -= b->fs; break;
    case ESUB|FD: a->fd -= b->fd; break;
+   case ESUB|FX: a->f80 = f80dup(cm, f80sub(*a->f80, *b->f80)); break;
 
    case EMUL|U:
    case EMUL|S: a->u *= b->u; break;
    case EMUL|FS: a->fs *= b->fs; break;
    case EMUL|FD: a->fd *= b->fd; break;
+   case EMUL|FX: a->f80 = f80dup(cm, f80mul(*a->f80, *b->f80)); break;
 
    case EDIV|U: if (!b->u) return 0;
                 a->u /= b->u;
@@ -332,6 +338,7 @@ binop(CComp *cm, Expr *ex, enum evalmode mode) {
                 break;
    case EDIV|FS: a->fs /= b->fs; break;
    case EDIV|FD: a->fd /= b->fd; break;
+   case EDIV|FX: a->f80 = f80dup(cm, f80div(*a->f80, *b->f80)); break;
 
    case EREM|U: if (!b->u) return 0;
                 a->u %= b->u;
@@ -366,39 +373,46 @@ binop(CComp *cm, Expr *ex, enum evalmode mode) {
    case EEQU|S: a->u = a->u == b->u; break;
    case EEQU|FS: a->u = a->fs == b->fs; break;
    case EEQU|FD: a->u = a->fd == b->fd; break;
+   case EEQU|FX: a->u = f80equ(*a->f80, *b->f80); break;
 
    case ENEQ|U:
    case ENEQ|S: a->u = a->u != b->u; break;
    case ENEQ|FS: a->u = a->fs != b->fs; break;
    case ENEQ|FD: a->u = a->fd != b->fd; break;
+   case ENEQ|FX: a->u = !f80equ(*a->f80, *b->f80); break;
 
    case ELTH|U: a->u = a->u < b->u; break;
    case ELTH|S: a->u = a->i < b->i; break;
    case ELTH|FS: a->u = a->fs < b->fs; break;
    case ELTH|FD: a->u = a->fd < b->fd; break;
+   case ELTH|FX: a->u = f80lth(*a->f80, *b->f80); break;
 
    case EGTH|U: a->u = a->u > b->u; break;
    case EGTH|S: a->u = a->i > b->i; break;
    case EGTH|FS: a->u = a->fs > b->fs; break;
    case EGTH|FD: a->u = a->fd > b->fd; break;
+   case EGTH|FX: a->u = f80gth(*a->f80, *b->f80); break;
 
    case ELTE|U: a->u = a->u <= b->u; break;
    case ELTE|S: a->u = a->i <= b->i; break;
    case ELTE|FS: a->u = a->fs <= b->fs; break;
    case ELTE|FD: a->u = a->fd <= b->fd; break;
+   case ELTE|FX: a->u = f80lte(*a->f80, *b->f80); break;
 
    case EGTE|U: a->u = a->u >= b->u; break;
    case EGTE|S: a->u = a->i >= b->i; break;
    case EGTE|FS: a->u = a->fs >= b->fs; break;
    case EGTE|FD: a->u = a->fd >= b->fd; break;
+   case EGTE|FX: a->u = f80gte(*a->f80, *b->f80); break;
 
    case ELOGAND|U:
    case ELOGAND|S:
    case ELOGAND|FS:
    case ELOGAND|FD:
+   case ELOGAND|FX:
       c = truthy(a);
       if (c) {
-         if (!eval(b, mode)) return 0;
+         if (!eval(cm, b, mode)) return 0;
          c = truthy(b);
       }
       a->u = c;
@@ -408,9 +422,10 @@ binop(CComp *cm, Expr *ex, enum evalmode mode) {
    case ELOGIOR|S:
    case ELOGIOR|FS:
    case ELOGIOR|FD:
+   case ELOGIOR|FX:
       c = truthy(a);
       if (!c) {
-         if (!eval(b, mode)) return 0;
+         if (!eval(cm, b, mode)) return 0;
          c = truthy(b);
       }
       a->u = c;
@@ -422,7 +437,7 @@ binop(CComp *cm, Expr *ex, enum evalmode mode) {
       a->t = ENUMLIT;
       a->ty = mktype(TYINT);
    }
-   return numcast(ex->ty, ex, a);
+   return numcast(cm, ex->ty, ex, a);
 }
 
 static bool
@@ -456,31 +471,31 @@ tryreadconst(Expr *ex) {
 }
 
 bool
-eval(Expr *ex, enum evalmode mode) {
-   if (iscomplex(ex->ty)) return complexeval(ex, mode);
+eval(CComp *cm, Expr *ex, enum evalmode mode) {
+   if (iscomplex(ex->ty)) return complexeval(cm, ex, mode);
    switch (ex->t) {
    case EGETF: goto Unop;
    case ESEQ:
-      if (!eval(&ex->sub[0], mode)) return 0;
+      if (!eval(cm, &ex->sub[0], mode)) return 0;
       Span span = ex->span;
       *ex = ex->sub[1];
       ex->span = span;
-      return eval(ex, mode);
+      return eval(cm, ex, mode);
    case ECOND:
-      if (!eval(&ex->sub[0], mode)) return 0;
+      if (!eval(cm, &ex->sub[0], mode)) return 0;
       span = ex->span;
       *ex = ex->sub[2-truthy(&ex->sub[0])];
       ex->span = span;
-      return eval(ex, mode);
+      return eval(cm, ex, mode);
    case EELVIS:
-      if (!eval(&ex->sub[0], mode)) return 0;
+      if (!eval(cm, &ex->sub[0], mode)) return 0;
       span = ex->span;
       *ex = ex->sub[!truthy(&ex->sub[0])];
       ex->span = span;
-      return eval(ex, mode);
+      return eval(cm, ex, mode);
    case EINIT:
       for (InitElem *v = ex->init->vals; v; v = v->next) {
-         if (!eval(&v->ex, mode)) return 0;
+         if (!eval(cm, &v->ex, mode)) return 0;
       }
       return 1;
    case ENUMLIT:
@@ -489,7 +504,7 @@ eval(Expr *ex, enum evalmode mode) {
    case ESYM:
       if (in_range(ex->ty.t, TYARRAY, TYFUNC)
        && mode >= EVSTATICINI) {
-         Expr ex2 = staticaddrof(ex, mode);
+         Expr ex2 = staticaddrof(cm, ex, mode);
          if (ex2.t) {
             Type ty = ex->ty;
             *ex = ex2;
@@ -503,8 +518,8 @@ eval(Expr *ex, enum evalmode mode) {
    case ESTRLIT: case ESSYMREF:
       return mode >= EVSTATICINI;
    default:
-      if (isunop(ex->t)) Unop: return unop(ex, mode);
-      if (isbinop(ex->t)) return binop(ex, mode);
+      if (isunop(ex->t)) Unop: return unop(cm, ex, mode);
+      if (isbinop(ex->t)) return binop(cm, ex, mode);
    }
    return 0;
 }

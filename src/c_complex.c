@@ -316,17 +316,17 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
 union Cmplx { float s[2]; double d[2]; };
 
 static bool
-cmplxpart(union Cmplx *z, Type base, const Expr *src, int im) {
+cmplxpart(CComp *cm, union Cmplx *z, Type base, const Expr *src, int im) {
    assert(src->t == ENUMLIT);
    Expr tmp;
-   if (!numcast(base, &tmp, src)) return 0;
+   if (!numcast(cm, base, &tmp, src)) return 0;
    if (base.t == TYFLOAT) z->s[im] = tmp.fs;
    else z->d[im] = tmp.fd;
    return 1;
 }
 
 static bool
-cmplxparts(union Cmplx *z, const Expr *ex, Type tobase) {
+cmplxparts(CComp *cm, union Cmplx *z, const Expr *ex, Type tobase) {
    assert(iscomplex(ex->ty) && !iscomplex(tobase));
    Type sty = typechild(ex->ty);
    Expr re = mkexpr(ENUMLIT, ex->span, sty, .u = 0), im = re;
@@ -339,28 +339,28 @@ cmplxparts(union Cmplx *z, const Expr *ex, Type tobase) {
    } else {
       return 0;
    }
-   return cmplxpart(z, tobase, &re, 0) && cmplxpart(z, tobase, &im, 1);
+   return cmplxpart(cm, z, tobase, &re, 0) && cmplxpart(cm, z, tobase, &im, 1);
 }
 
 static bool
-cmplxoperand(union Cmplx *z, Expr *ex, Type base, enum evalmode mode) {
-   if (!eval(ex, mode)) return 0;
-   if (iscomplex(ex->ty)) return cmplxparts(z, ex, base);
+cmplxoperand(CComp *cm, union Cmplx *z, Expr *ex, Type base, enum evalmode mode) {
+   if (!eval(cm, ex, mode)) return 0;
+   if (iscomplex(ex->ty)) return cmplxparts(cm, z, ex, base);
    assert(ex->t == ENUMLIT);
-   if (!cmplxpart(z, base, ex, 0)) return 0;
+   if (!cmplxpart(cm, z, base, ex, 0)) return 0;
    if (base.t == TYFLOAT) z->s[1] = 0.0f;
    else z->d[1] = 0.0;
    return 1;
 }
 
 static bool
-binop(union Cmplx *z, Expr *a, Expr *b, Type base, enum evalmode mode, enum exprkind op) {
+binop(CComp *cm, union Cmplx *z, Expr *a, Expr *b, Type base, enum evalmode mode, enum exprkind op) {
    union Cmplx az, bz;
    bool ca = iscomplex(a->ty), cb = iscomplex(b->ty);
    bool s = base.t == TYFLOAT;
    if (op != EADD && op != ESUB) /* TODO multiplicative. could use libantrt1 routines */
       return 0;
-   if (!cmplxoperand(&az, a, base, mode) || !cmplxoperand(&bz, b, base, mode))
+   if (!cmplxoperand(cm, &az, a, base, mode) || !cmplxoperand(cm, &bz, b, base, mode))
       return 0;
    if (!ca && cb) { /* real +/- complex */
       *z = bz;
@@ -400,7 +400,7 @@ mkcmplxexpr(Expr *ex, union Cmplx z) {
 }
 
 bool
-complexeval(Expr *ex, enum evalmode mode) {
+complexeval(CComp *cm, Expr *ex, enum evalmode mode) {
    union Cmplx w;
    Type base = typechild(ex->ty);
    if (mode <= EVINTCONST) return 0;
@@ -408,17 +408,17 @@ complexeval(Expr *ex, enum evalmode mode) {
    case ENUMLIT: case ECMPLXLIT:
       return 1;
    case ECAST: /* real/complex -> complex, rounding to the target base */
-      if (!cmplxoperand(&w, ex->sub, base, mode)) return 0;
+      if (!cmplxoperand(cm, &w, ex->sub, base, mode)) return 0;
       return mkcmplxexpr(ex, w), 1;
    case ENEG:
-      if (!cmplxoperand(&w, ex->sub, base, mode)) return 0;
+      if (!cmplxoperand(cm, &w, ex->sub, base, mode)) return 0;
       if (base.t == TYFLOAT)
          w.s[0] = -w.s[0], w.s[1] = -w.s[1];
       else
          w.d[0] = -w.d[0], w.d[1] = -w.d[1];
       return mkcmplxexpr(ex, w), 1;
    default:
-      if (!isbinop(ex->t) || !binop(&w, &ex->sub[0], &ex->sub[1], base, mode, ex->t))
+      if (!isbinop(ex->t) || !binop(cm, &w, &ex->sub[0], &ex->sub[1], base, mode, ex->t))
          return 0;
       return mkcmplxexpr(ex, w), 1;
    }

@@ -133,7 +133,7 @@ static Ref
 constant_p_comp(Function *fn, Expr *ex, bool discard) {
    if (discard) return NOREF;
    ex = &ex->sub[1];
-   if (eval(ex, EVFOLD) && isarith(ex->ty)) return mkref(RICON, 1);
+   if (eval(NULL, ex, EVFOLD) && isarith(ex->ty)) return mkref(RICON, 1);
    /* XXX: this only performs peephole optimizations, not backend level,
     *      misses things that might be actually constant after -O2. */
    Block *next = newblk(fn);
@@ -170,7 +170,7 @@ choose_expr_sema(CComp *cm, Expr *ex) {
    if (!callcheck(&ex->span, 3, (const Type []){{.t=TYINT}, ANYTYPE, ANYTYPE}, ex->narg, ex->sub+1))
       return *ex = mkexpr(ENUMLIT, ex->span, mktype(TYINT),), 0;
    bool t = 0, ok;
-   if ((ok = eval2xintcon(&ex->sub[1]))) {
+   if ((ok = eval2xintcon(cm, &ex->sub[1]))) {
       assert(ex->sub[1].t == ENUMLIT);
       t = ex->sub[1].u;
    } else {
@@ -192,7 +192,7 @@ libcfallback(CComp *cm, Expr *ex, const char *name, Type ret, const Type *par, i
       Type par[] = { {{0}}, a };                                                  \
       bool ok = callcheck(&ex->span, countof(par)-1, par+1, ex->narg, ex->sub+1); \
       ex->ty = mktype(type);                                                      \
-      if (!(hasfallback) || eval(&ex->sub[1], EVFOLD))                            \
+      if (!(hasfallback) || eval(cm, &ex->sub[1], EVFOLD))                        \
          *ex = mkexpr(ENUMLIT, ex->span, ex->ty, .f##F = (val));                  \
       else                                                                        \
          libcfallback(cm, ex, #name, ex->ty, &ccharptrt, 1);                      \
@@ -226,7 +226,7 @@ DEF_MATH_CONST(nansf, TYFLOAT,ccharptrt,s,bits2f(0x7f800001), 0)
       Type par[] = { {{0}}, a };                                                  \
       bool ok = callcheck(&ex->span, countof(par)-1, par+1, ex->narg, ex->sub+1); \
       ex->ty = mktype(TYLDOUBLE);                                                 \
-      if (!(hasfallback) || eval(&ex->sub[1], EVFOLD))                            \
+      if (!(hasfallback) || eval(cm, &ex->sub[1], EVFOLD))                        \
          *ex = mkexpr(ENUMLIT, ex->span, ex->ty,                                  \
                .f80 = anewcopy(&cm->exarena, float80, &(val)));                   \
       else                                                                        \
