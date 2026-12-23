@@ -2367,6 +2367,7 @@ parse1attr(CComp *cm, Attrs *attr, Token *tk) {
       else if (n==4 && !memcmp(mode, "byte", 4)) memcpy(attr->mode, ".b", 2);
       else if (n==7 && !memcmp(mode, "pointer", 7)) memcpy(attr->mode, ".p", 2);
       else if (n==2) memcpy(attr->mode, mode, 2);
+      else memcpy(attr->mode, "??", 2);
       break;
    /* these can't be safely ignored */
    case ATTRsection:
@@ -2879,7 +2880,7 @@ type4gnumode(const Span *span, Type *ty, char mode[2]) {
          break;
       }
    }
-   error(span, "invalid or unsupported mode '%S'", mode, 2);
+   warn(span, "invalid or unsupported mode");
 }
 
 static void
