@@ -284,7 +284,7 @@ killmem(Block *blk, Ref ptr, int siz) {
    if (a.t != ASTKLOC) ht->barrier = 1;
    if (ht->ht) for (size_t i = 0; i < ht->N; ++i) {
       struct MemHtBucket *h = &ht->ht[i];
-      if (!h->base.bits || membaseeql(h->base, a.base)) continue;
+      if (!h->base.bits || (siz <= 8 && membaseeql(h->base, a.base))) continue;
       for (struct Mem *e = h->m; e; e = e->next) {
          if (!e->val.bits) continue;
          int diff;
@@ -425,8 +425,8 @@ domem(int t, Block *blk, int curi) {
       putmem(blk, ins->l, ins->cls, siz, mkref(RTMP, t), 0, siz);
    } else if (oisstore(ins->op)) {
       int siz = loadstoresz(ins->op);
-      if (siz > 8) return killallmem(blk), t;
       killmem(blk, ins->l, siz);
+      if (siz > 8) return t;
       putmem(blk, ins->l, loadstorecls(ins->op), siz, ins->r, 0, siz);
    } else if (ins->op == Ocall) {
       killallmem(blk);
