@@ -230,6 +230,22 @@ vastart(Function *fn, Block *blk, int *curi) {
    *curi = i-1;
 }
 
+static Ref
+vaarg_stack(Function *fn, Block *blk, int *curi, Ref ap, uint align, uint size) {
+   assert(ispo2(align) && align<1<<20);
+   assert((size & (align-1)) == 0);
+   Ref adr = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ap, mkref(RICON, 8)));
+   /* ovf = l->overflow_arg_area */
+   Ref ovf = insertinstr(blk, (*curi)++, mkinstr1(Oloadi64, KPTR, adr));
+   /* alignup(ovf, A) => (ovf+A)&-A */
+   ovf = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ovf, mkref(RICON, align-1)));
+   ovf = insertinstr(blk, (*curi)++, mkinstr2(Oand, KPTR, ovf, mkintcon(KPTR, -(s64int)align)));
+   /* update l->overflow_arg_area += size */
+   Ref updated = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ovf, mkref(RICON, size)));
+   insertinstr(blk, (*curi)++, mkinstr2(Ostorei64, 0, adr, updated));
+   return ovf;
+}
+
 static void
 vaarg(Function *fn, Block *blk, int *curi) {
    int r[2];
@@ -243,7 +259,6 @@ vaarg(Function *fn, Block *blk, int *curi) {
    assert(instrtab[var].op == Ovaarg);
 
    int ret = abiarg(r, cls, &r2off, &ni, &nf, &ns, ty);
-
    if (ret == 1) {
       blk->ins.p[*curi] = newinstr(blk, (Instr){Onop});
       Block *merge;
@@ -272,15 +287,8 @@ vaarg(Function *fn, Block *blk, int *curi) {
       }
       useblk(fn, blk->s2);
       {
-         /* phi1: l->overflow_arg_area */
-         Ref adr = irbinop(fn, Oadd, KPTR, ap, mkref(RICON, 8));
-         Ref ovf = addinstr(fn, mkinstr1(Oloadi64, KPTR, adr));
-         /* align no-op */
-
-         args[1] = ovf;
-         /* update l->overflow_arg_area += size */
-         int siz = 8;
-         addinstr(fn, mkinstr2(Ostorei64, 0, adr, irbinop(fn, Oadd, KPTR, ovf, mkref(RICON, siz))));
+         int i = 0;
+         args[1] = vaarg_stack(fn, blk->s2, &i, ap, 8, 8);
          putbranch(fn, merge);
       }
       assert(merge->npred == 2);
@@ -294,19 +302,16 @@ vaarg(Function *fn, Block *blk, int *curi) {
       }
       fn->prop &= ~FNUSE;
    } else if (ret == 0 && *cls == KF80) {
-      Ref adr = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ap, mkref(RICON, 8)));
-      /* ovf = l->overflow_arg_area */
-      Ref ovf = insertinstr(blk, (*curi)++, mkinstr1(Oloadi64, KPTR, adr));
-      /* alignup(ovf, 16) => (ovf+15)&-16 */
-      ovf = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ovf, mkref(RICON, 15)));
-      ovf = insertinstr(blk, (*curi)++, mkinstr2(Oand, KPTR, ovf, mkintcon(KPTR, -16)));
-      /* update l->overflow_arg_area += 16 */
-      Ref updated = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ovf, mkref(RICON, 16)));
-      insertinstr(blk, (*curi)++, mkinstr2(Ostorei64, 0, adr, updated));
-      instrtab[var] = mkinstr1(Oloadf80, KF80, ovf);
+      Ref ptr = vaarg_stack(fn, blk, curi, ap, 16, 16);
+      instrtab[var] = mkinstr1(Oloadf80, KF80, ptr);
+      fn->prop &= ~FNUSE;
+   } else if (!ret) {
+      assert(ty.isagg);
+      Ref ptr = vaarg_stack(fn, blk, curi, ap, stackargalign(ty), stackargsize(ty));
+      instrtab[var] = mkinstr1(Ocopy, KPTR, ptr);
       fn->prop &= ~FNUSE;
    } else {
-      assert(ty.isagg);
+      //assert(ty.isagg);
       Type typ = mktype(typedata[ty.dat].t, .dat = ty.dat);
       fatal(NULL, "NYI: va_arg for '%ty' (#int=%d,#sse=%d,#stk=%d)", typ, ni, nf, ns);
    }
