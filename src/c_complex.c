@@ -2,10 +2,12 @@
 #include "ir.h"
 
 typedef struct Ref2 { Ref a,b; } Ref2;
+#define UNDREF2 (Ref2){UNDREF, UNDREF}
 
 Ref
 complex2scalar(Function *fn, Type to, const Expr *ex) {
    Ref2 c = compcomplexex(fn, ex, 0);
+   if (!fn->curblk) return UNDREF;
    Type base = typechild(ex->ty);
    to.t = scalartypet(to);
    if (to.t == TYBOOL) { /* implicit != 0.0 */
@@ -23,6 +25,7 @@ cvt2complex(Function *fn, Type base, const Expr *ex) {
    assert(isscalar(base) && isflt(base));
    if (iscomplex(ex->ty)) {
       Ref2 c = compcomplexex(fn, ex, 0);
+      if (!fn->curblk) return UNDREF2;
       Type base2 = typechild(ex->ty);
       if (base2.bits != base.bits) {
          c.a = scalarcvt(fn, base, base2, c.a);
@@ -35,6 +38,7 @@ cvt2complex(Function *fn, Type base, const Expr *ex) {
 
 Ref2
 complexload(Function *fn, Type base, Ref adr, bool volatyl) {
+   if (!fn->curblk) return UNDREF2;
    assert(isscalar(base) && isflt(base));
    return (Ref2){
       genload(fn, base, adr, volatyl),
@@ -44,6 +48,7 @@ complexload(Function *fn, Type base, Ref adr, bool volatyl) {
 
 void
 complexstore(Function *fn, Type base, Ref adr, Ref2 c, bool volatyl) {
+   if (!fn->curblk) return;
    assert(isscalar(base) && isflt(base));
    genstore(fn, base, adr, c.a, volatyl);
    genstore(fn, base, genptroffk(fn, adr, targ_primsizes[base.t]), c.b, volatyl);
@@ -56,6 +61,7 @@ complex2addr_cvt(Function *fn, Type to, const Expr *ex) {
       return expraddr(fn, ex);
    Type base = typechild(to);
    Ref2 uv = cvt2complex(fn, base, ex);
+   if (!fn->curblk) return UNDREF;
    Ref r = addinstr(fn, mkalloca(targ_primsizes[base.t]*2, targ_primalign[base.t]));
    complexstore(fn, base, r, uv, 0);
    return r;
@@ -63,6 +69,7 @@ complex2addr_cvt(Function *fn, Type to, const Expr *ex) {
 
 Ref2
 compcomplexex(Function *fn, const Expr *ex, bool discard) {
+   if (!fn->curblk) return UNDREF2;
    static const Ref2 NIL = { 0 };
    assert(iscomplex(ex->ty));
    Type sty = typechild(ex->ty);
@@ -108,6 +115,7 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
       q = compcomplexex(fn, sub, discard);
       if (discard) return q;
       assert(sub->ty.bits == ex->ty.bits);
+      if (!fn->curblk) return UNDREF2;
       return (Ref2){irunop(fn, Oneg, cls, q.a), irunop(fn, Oneg, cls, q.b)};
    case EDEREF:
       discard &= (ex->qual & QVOLATILE) == 0;
@@ -126,6 +134,7 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
       }
       q = cvt2complex(fn, sty, &sub[0]);
       w = cvt2complex(fn, sty, &sub[1]);
+      if (!fn->curblk) return UNDREF2;
       /* per ISO C, must avoid unnecessarily addition of constant 0.0, not a NO-OP in IEE754 */
       if (iscomplex(sub[0].ty) && iscomplex(sub[1].ty)) { /* complex +/- complex */
          return (Ref2){
@@ -150,6 +159,7 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
       Scale:
          q = cvt2complex(fn, sty, &sub[swp]);
          r = scalarcvt(fn, sty, sub[swp^1].ty, exprvalue(fn, &sub[swp^1]));
+         if (!fn->curblk) return UNDREF2;
          return (Ref2){
             irbinop(fn, Omul, cls, q.a, r),
             irbinop(fn, Omul, cls, q.b, r),
@@ -167,6 +177,7 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
          IRType typ = mkirtype(ex->ty);
          q.a = complex2addr_cvt(fn, ex->ty, &sub[0]);
          q.b = complex2addr_cvt(fn, ex->ty, &sub[1]);
+         if (!fn->curblk) return UNDREF2;
          addinstr(fn, mkarginstr(typ, q.a));
          addinstr(fn, mkarginstr(typ, q.b));
          ins.l = mksymref(intern(rtfn[ex->t == EDIV][type2cls[sty.t] - KF32]), SFUNC);
@@ -182,6 +193,7 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
       if (iscomplex(sub[0].ty) && !iscomplex(sub[1].ty)) { /* complex / real */
          q = cvt2complex(fn, sty, &sub[0]);
          r = scalarcvt(fn, sty, sub[1].ty, exprvalue(fn, &sub[1]));
+         if (!fn->curblk) return UNDREF2;
          return (Ref2){
             irbinop(fn, Odiv, cls, q.a, r),
             irbinop(fn, Odiv, cls, q.b, r),
@@ -193,6 +205,7 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
       assert(sub[0].ty.bits == ex->ty.bits);
       q = cvt2complex(fn, sty, &sub[1]);
       adr = expraddr(fn, &sub[0]);
+      if (!fn->curblk) return UNDREF2;
       complexstore(fn, sty, adr, q, sub[0].qual & QVOLATILE);
       return q;
    case EPREINC:
@@ -201,6 +214,7 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
    case EPOSTDEC:
       assert(ex->ty.bits == sub->ty.bits);
       adr = expraddr(fn, sub);
+      if (!fn->curblk) return UNDREF2;
       q = complexload(fn, sty, adr, sub->qual & QVOLATILE);
       w.a = irbinop(fn, ex->t < EPREDEC ? Oadd : Osub, cls, q.a, mkfltcon_np(cls, 1.0));
       w.b = q.b;
@@ -213,6 +227,7 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
       ty = cvtarith(sub[0].ty, sub[1].ty);
       adr = expraddr(fn, &sub[0]);
       w = cvt2complex(fn, sty, &sub[1]);
+      if (!fn->curblk) return UNDREF2;
       q = compcomplexex(fn,
             &mkexpr(ex->t - ESETADD + EADD, ex->span, ty, .sub = (Expr *)sub), 0);
       if (sub[0].ty.bits == sub[1].ty.bits) {
@@ -236,20 +251,26 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
          }
          return cvt2complex(fn, sty, &ex->sub[2-c]);
       }
+      Ref2 phiarg[2] = {0};
+      int nphiarg = 0;
       condjump(fn, &sub[0], tr = newblk(fn), fl = newblk(fn));
       useblk(fn, tr);
       q = cvt2complex(fn, sty, &sub[1]);
       end = newblk(fn);
-      if (fn->curblk)
+      if (fn->curblk) {
          putbranch(fn, end);
+         phiarg[nphiarg++] = q;
+      }
       useblk(fn, fl);
       w = cvt2complex(fn, sty, &sub[2]);
-      if (fn->curblk)
+      if (fn->curblk) {
          putbranch(fn, end);
+         phiarg[nphiarg++] = w;
+      }
       useblk(fn, end);
       if (discard) return NIL;
-      z.a = addphi(fn, cls, (Ref[2]){q.a, w.a});
-      z.b = addphi(fn, cls, (Ref[2]){q.b, w.b});
+      z.a = addphi(fn, cls, (Ref[2]){phiarg[0].a, phiarg[1].a});
+      z.b = addphi(fn, cls, (Ref[2]){phiarg[0].b, phiarg[1].b});
       return z;
    case EELVIS:
       for (bool c; knowntruthy(&c, &ex->sub[0]);) {
@@ -269,31 +290,40 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
          return NIL;
       } else {
          Ref2 lhs;
-         Ref cnd;
+         Ref cnd = UNDREF;
+         nphiarg = 0;
          if (iscomplex(sub[0].ty)) {
             Type lbase = typechild(sub[0].ty);
             lhs = compcomplexex(fn, &sub[0], 0);
             Ref lr = scalarcvt(fn, mktype(TYBOOL), lbase, lhs.a),
                 li = scalarcvt(fn, mktype(TYBOOL), lbase, lhs.b);
-            cnd = irbinop(fn, Oior, KI32, lr, li);
-            if (lbase.bits != sty.bits) {
-               lhs.a = scalarcvt(fn, sty, lbase, lhs.a);
-               lhs.b = scalarcvt(fn, sty, lbase, lhs.b);
+            if (fn->curblk) {
+               cnd = irbinop(fn, Oior, KI32, lr, li);
+               if (lbase.bits != sty.bits) {
+                  lhs.a = scalarcvt(fn, sty, lbase, lhs.a);
+                  lhs.b = scalarcvt(fn, sty, lbase, lhs.b);
+               }
+               phiarg[nphiarg++] = lhs;
             }
          } else {
             Ref lv = exprvalue(fn, &sub[0]);
             cnd = lv;
             lhs.a = scalarcvt(fn, sty, sub[0].ty, lv);
             lhs.b = mkfltcon_np(cls, 0.0);
+            if (fn->curblk)
+               phiarg[nphiarg++] = lhs;
          }
+         if (!fn->curblk) return UNDREF2;
          putcondbranch(fn, cnd, end = newblk(fn), fl = newblk(fn));
          useblk(fn, fl);
          w = cvt2complex(fn, sty, &sub[1]);
-         if (fn->curblk)
+         if (fn->curblk) {
+            phiarg[nphiarg++] = w;
             putbranch(fn, end);
+         }
          useblk(fn, end);
-         z.a = addphi(fn, cls, (Ref[2]){lhs.a, w.a});
-         z.b = addphi(fn, cls, (Ref[2]){lhs.b, w.b});
+         z.a = addphi(fn, cls, (Ref[2]){phiarg[0].a, phiarg[1].a});
+         z.b = addphi(fn, cls, (Ref[2]){phiarg[0].b, phiarg[1].b});
          return z;
       }
    case ESEQ:

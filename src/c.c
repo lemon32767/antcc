@@ -1205,10 +1205,10 @@ Unary:
                }
             } while (bal != 0);
             ex.ty = mktype(TYINT);
-            memset(&ex.irref, 0, sizeof ex.irref);
+            ex.irref.bits = UNDREF.bits;
          } else {
             /* since exarena is free'd at the end of each stmt, create a new temporary
-             * arena to parse this stuff because loop body statements would free it  */
+             * arena to parse this stuff */
             enum { N = 4<<10 };
             Arena *atmp = allocz(&cm->exarena, sizeof(Arena)+N, 0);
             atmp->cap = N;
@@ -1222,7 +1222,7 @@ Unary:
             ex.irref.blk = allocz(&save, sizeof *ex.irref.blk, 0);
             useblk(cm->fn, (*ex.irref.blk)[0] = newblk(cm->fn));
 
-            Ref val = NOREF;
+            Ref val = UNDREF;
             envdown(cm, &(Env){0});
             block(cm, &val, &ex.ty);
             envup(cm);
@@ -3704,6 +3704,7 @@ declsymflags(const Decl *decl) {
 
 static void
 structcopy(Function *fn, Type ty, Ref dst, Ref src) {
+   if (!fn->curblk) return;
    IRType typ = mkirtype(ty);
    addinstr(fn, mkarginstr(typ, dst));
    addinstr(fn, mkarginstr(typ, src));
@@ -3782,6 +3783,7 @@ expraddr(Function *fn, const Expr *ex) {
       return exprvalue(fn, ex->sub);
    case EGETF:
       r = expraddr(fn, ex->sub);
+      if (!fn->curblk) return UNDREF;
       assert(ex->fld.bitsiz == 0);
       return genptroffk(fn, r, ex->fld.off);
    case ESET:
@@ -3830,15 +3832,16 @@ expraddr(Function *fn, const Expr *ex) {
          putbranch(fn, (*ex->irref.blk)[0]);
          useblk(fn, (*ex->irref.blk)[1]);
       }
+      if (!fn->curblk) useblk(fn, newblk(fn));
       return (Ref){.bits = ex->irref.bits};
    default:
       assert(!"lvalue?>");
    }
-
 }
 
 Ref
 genload(Function *fn, Type t, Ref ref, bool volatyl) {
+   if (!fn->curblk) return UNDREF;
    Instr ins = {0};
 
    assert(isscalar(t));
@@ -3858,6 +3861,7 @@ genload(Function *fn, Type t, Ref ref, bool volatyl) {
 
 Ref
 genstore(Function *fn, Type t, Ref ptr, Ref val, bool volatyl) {
+   if (!fn->curblk) return NOREF;
    Instr ins = {0};
 
    assert(isscalar(t));
@@ -3992,6 +3996,7 @@ isboollike(Function *fn, Ref r) {
 
 Ref
 scalarcvt(Function *fn, Type to, Type from, Ref ref) {
+   if (!fn->curblk) return UNDREF;
    enum irclass kto = type2cls[scalartypet(to)], kfrom = type2cls[scalartypet(from)];
    enum op op;
    if (to.bits == from.bits) return ref;
@@ -4077,6 +4082,7 @@ condjump(Function *fn, const Expr *ex, Block *tr, Block *fl) {
 Recur:
    for (; ex->t == ESEQ; ex = &ex->sub[1])
       expreffects(fn, &ex->sub[0]);
+   if (!fn->curblk) return;
    if (ex->t == ELOGAND) {
       next = newblk(fn);
       condjump(fn, &ex->sub[0], next, fl);
@@ -4114,7 +4120,7 @@ Recur:
       Ref r;
       if (!iscomplex(ex->ty)) r = exprvalue(fn, ex);
       else r = complex2scalar(fn, mktype(TYBOOL), ex);
-      putcondbranch(fn, r, tr, fl);
+      if (fn->curblk) putcondbranch(fn, r, tr, fl);
    }
 }
 
@@ -4152,11 +4158,12 @@ Recur:
    } else if (ex->t == EELVIS && !iscomplex(ex->ty)) {
       Block *fl = newblk(fn);
       Ref lhs = exprvalue(fn, &ex->sub[0]);
+      if (!fn->curblk) return;
+      if (phi) lhs = scalarcvt(fn, phi->typ, ex->sub[0].ty, lhs);
       putcondbranch(fn, lhs, end, fl);
       assert(prevpred <= end->npred);
       if (phi) {
          assert(isscalar(phi->typ));
-         lhs = scalarcvt(fn, phi->typ, ex->sub[0].ty, lhs);
          for (int n = end->npred - prevpred; n > 0; --n)
             vpush(&phi->refs, lhs);
       }
@@ -4185,7 +4192,7 @@ Recur:
             assert(isint(phi->typ));
             val = complex2scalar(fn, phi->typ, ex);
          }
-         vpush(&phi->refs, val);
+         if (fn->curblk) vpush(&phi->refs, val);
       }
       if (fn->curblk)
          putbranch(fn, end);
@@ -4238,6 +4245,7 @@ compilecall(Function *fn, const Expr *ex) {
       assert(ins.cls || ex->ty.t == TYVOID);
    }
    ins.l = exprvalue(fn, &sub[0]);
+   if (!fn->curblk) return UNDREF;
    for (int i = 0; i < ex->narg; ++i) {
       Expr *arg = &sub[i+1];
       Type ty = i < td->nmemb ? td->param[i] : argpromote(arg->ty);
@@ -4246,6 +4254,7 @@ compilecall(Function *fn, const Expr *ex) {
          r = scalarcvt(fn, ty, typedecay(arg->ty), exprvalue(fn, arg));
       else
          r = complex2addr_cvt(fn, ty, arg);
+      if (!fn->curblk) return vfree(&insns), UNDREF;
       vpush(&insns, mkarginstr(mkirtype(ty), r));
    }
    for (int i = 0; i < insns.n; ++i)
@@ -4253,15 +4262,17 @@ compilecall(Function *fn, const Expr *ex) {
    vfree(&insns);
    ins.r = mkcallarg(mkirtype(ex->ty), ex->narg, td->variadic ? td->nmemb : td->kandr ? 0 : -1);
    Ref r = addinstr(fn, ins);
-   if (sub[0].t == ESYM && hasattr(&declsbuf.p[sub[0].decl].attr, ATTRnoreturn))
+   if (sub[0].t == ESYM && hasattr(&declsbuf.p[sub[0].decl].attr, ATTRnoreturn)) {
       /* trap if noreturn func returns */
-      puttrap(fn);
+      puttrap(fn), r = UNDREF;
+   }
    return r;
 }
 
 static Ref
 genbitfload(Function *fn, Ref *tmpval, const Type ty, Ref *addr,
             const ExprGetFld *fld, bool volatyl) {
+   if (!fn->curblk) return UNDREF;
    enum irclass k = type2cls[scalartypet(ty)];
    uint off = fld->off, bitsiz = fld->bitsiz, bitoff = fld->bitoff;
    Ref tmp;
@@ -4291,6 +4302,7 @@ genbitfload(Function *fn, Ref *tmpval, const Type ty, Ref *addr,
 static void
 genbitfstore(Function *fn, const Type ty, Ref addr,
              const ExprGetFld *fld, Ref tmp, Ref val, bool volatyl) {
+   if (!fn->curblk) return;
    enum irclass k = type2cls[scalartypet(ty)];
    uint off = fld->off, bitsiz = fld->bitsiz, bitoff = fld->bitoff;
    uint bittypesize = 8*typesize(ty);
@@ -4322,6 +4334,7 @@ genbitfstore(Function *fn, const Type ty, Ref addr,
 
 static Ref
 arithbinop(Function *fn, enum op op, enum typetag tt, Ref l, Ref r) {
+   if (!fn->curblk) return UNDREF;
    enum insflags fl = 0;
    if (!ccopt.wrapv && isintt(tt)) {
       if (tt < TYINT) tt = intpromote(tt);
@@ -4353,6 +4366,7 @@ knowntruthy(bool *t, Expr *ex) {
 
 Ref
 compileexpr(Function *fn, const Expr *ex, bool discard) {
+   if (!fn->curblk) return UNDREF;
    if (ex->ty.t != TYVOID && !isscalar(ex->ty)) {
       /* fn & array designators evaluate to their address;
        * so do aggregates for the purpose of code generation */
@@ -4570,6 +4584,7 @@ compileexpr(Function *fn, const Expr *ex, bool discard) {
          Type base = typechild(ty);
          Ref2 z1 = cvt2complex(fn, base, &sub[0]),
               z2 = cvt2complex(fn, base, &sub[1]);
+         if (!fn->curblk) return UNDREF;
          /* meh */
          l = irbinop(fn, op, type2cls[base.t], z1.a, z2.a);
          r = irbinop(fn, op, type2cls[base.t], z1.b, z2.b);
@@ -4582,11 +4597,13 @@ compileexpr(Function *fn, const Expr *ex, bool discard) {
          /* bit-field */
          exfld = &sub[0].fld;
          adr = expraddr(fn, &sub[0].sub[0]);
-         genbitfstore(fn, ex->ty, adr, &sub[0].fld, NOREF, q, sub[0].qual & QVOLATILE);
+         if (fn->curblk)
+            genbitfstore(fn, ex->ty, adr, &sub[0].fld, NOREF, q, sub[0].qual & QVOLATILE);
       } else {
          exfld = NULL;
          adr = expraddr(fn, &sub[0]);
-         genstore(fn, ex->ty, adr, q, sub[0].qual & QVOLATILE);
+         if (fn->curblk)
+            genstore(fn, ex->ty, adr, q, sub[0].qual & QVOLATILE);
       }
       if (discard) return NOREF;
       return narrow(fn, cls, sub[0].ty, q, exfld);
@@ -4655,6 +4672,8 @@ compileexpr(Function *fn, const Expr *ex, bool discard) {
       return narrow(fn, cls, ex->ty, q, exfld);
    case ECALL:
       r = compilecall(fn, ex);
+      if (!discard && !fn->curblk)
+         useblk(fn, newblk(fn));
       if (isint(ex->ty))
          return narrow(fn, cls, ex->ty, r, NULL);
       return r;
@@ -4716,6 +4735,7 @@ compileexpr(Function *fn, const Expr *ex, bool discard) {
          putbranch(fn, (*ex->irref.blk)[0]);
          useblk(fn, (*ex->irref.blk)[1]);
       }
+      if (!discard && !fn->curblk) useblk(fn, newblk(fn));
       return (Ref){.bits = ex->irref.bits};
    case ESIZEOF:
       return typesizeref(ex->ty4sizeof);
@@ -4887,10 +4907,11 @@ genswitch(CComp *cm, const Expr *ex) {
    cm->breakto = breaksave;
 
    EMITS putbranch(fn, end);
+   doemit = begin;
    useblk(fn, begin);
    assert(st.cases.n == st.casespans.n);
    swsortcases(st.cases.p, st.casespans.p, st.cases.n);
-   doemit = 1;
+   doemit = begin;
    if (!st.bdefault) st.bdefault = end;
 
    s64int prev;
@@ -5151,7 +5172,7 @@ stmt(CComp *cm, Ref *stmtexprval, Type *stmtexprty) {
             error(&ex.span, "'for' condition is not a scalar type ('%ty')", ex.ty);
          EMITS {
             tr = newblk(fn);
-            condjump(fn, &ex, tr, fl);
+            if (fn->curblk) condjump(fn, &ex, tr, fl);
             useblk(fn, tr);
          }
       }
@@ -5177,7 +5198,7 @@ stmt(CComp *cm, Ref *stmtexprval, Type *stmtexprty) {
             if (!terminates) putbranch(fn, end);
             useblk(fn, end);
             expreffects(fn, &ex);
-            putbranch(fn, begin);
+            if (fn->curblk) putbranch(fn, begin);
          } else if (!terminates) putbranch(fn, begin);
          if (fl->npred > 0) {
             useblk(fn, fl);
@@ -5282,7 +5303,7 @@ stmt(CComp *cm, Ref *stmtexprval, Type *stmtexprty) {
    ExprStmt:
       stmtterm(cm);
       if (stmtexprty) *stmtexprty = ex.ty;
-      r = NOREF;
+      r = UNDREF;
       EMITS {
          if (stmtexprval == NULL || !iscomplex(ex.ty)) {
             r = compileexpr(fn, &ex, /*discard*/stmtexprval == NULL);
@@ -5401,15 +5422,19 @@ localdecl(CComp *cm, bool forini) {
                   EMITS {
                      if ((ini.t == EINIT || ini.t == ESTRLIT) && !arrdecays(ty, ini.ty))
                         geninit(fn, ty, mkref(RTMP, decl.id), &ini, decl.qual & QVOLATILE);
-                     else if (isagg(ty))
-                        structcopy(fn, ty, mkref(RTMP, decl.id), exprvalue(fn, &ini));
-                     else if (iscomplex(ty)) {
+                     else if (isagg(ty)) {
+                        Ref r = exprvalue(fn, &ini);
+                        if (fn->curblk)
+                           structcopy(fn, ty, mkref(RTMP, decl.id), r);
+                     } else if (iscomplex(ty)) {
                         Type base = typechild(ty);
-                        complexstore(fn, base, mkref(RTMP, decl.id),
-                              cvt2complex(fn, base, &ini), decl.qual & QVOLATILE);
+                        Ref2 r = cvt2complex(fn, base, &ini);
+                        if (fn->curblk)
+                           complexstore(fn, base, mkref(RTMP, decl.id), r, decl.qual & QVOLATILE);
                      } else {
-                        genstore(fn, ty, mkref(RTMP, decl.id),
-                              scalarcvt(fn, ty, ini.ty, exprvalue(fn, &ini)), decl.qual & QVOLATILE);
+                        Ref r = exprvalue(fn, &ini);
+                        if (fn->curblk)
+                           genstore(fn, ty, mkref(RTMP, decl.id), scalarcvt(fn, ty, ini.ty, r), decl.qual & QVOLATILE);
                      }
                   }
                } else if (decl.scls & SCEXTERN) {
