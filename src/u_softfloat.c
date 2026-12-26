@@ -167,26 +167,27 @@ s64int f80tol(float80 f) {
    return (abs^-(s64int)f.s) + f.s;
 }
 
-uint
-f80tou(float80 f) { return (uint)f80tol(f); }
-
-u64int f80toul(float80 f) {
-   /* if (x < 2p63) cvtfXs(x) else (cvtfXs(x - 2p63) | (1<<63)) */
-   float80 k2p63 = ultof80(1ull<<63);
-   if (f80lth(f, k2p63)) return f80tol(f);
-   return f80tol(f80sub(f, k2p63)) | BIT(63);
-}
-
 bool
 f80isnan(float80 x) { return x.e == 0x7FFF && x.m & (BIT(63)-1); }
+
+/* unsigned conversions match ir_builder lowerings */
+uint
+f80tou(float80 f) { return (uint)f80tol(f); }
+u64int
+f80toul(float80 f) {
+   if (f80isnan(f)) return 1ull<<63;
+   /* if (x < 2p63) (s64int)(x) else ((s64int)(x - 2p63) ^ (1<<63)) */
+   float80 k2p63 = ultof80(1ull<63);
+   if (f80lth(f, k2p63)) return f80tol(f);
+   return f80tol(f80sub(f, k2p63)) ^ BIT(63);
+}
 
 bool
 f80isinf(float80 x) { return x.e == 0x7FFF && !(x.m<<1); }
 
-#define NORMALIZE(m,e) do { \
-   (e) += !(e);             \
-   int ldz = bclz(64, (m)); \
-   (m) <<= ldz, (e) -= ldz; \
+#define NORMALIZE(m,e) do {        \
+   int ldz = bclz(64, (m));        \
+   (m) <<= ldz, (e) += !(e) - ldz; \
 } while (0)
 
 /* s_normRoundPackToExtF80 */

@@ -132,19 +132,19 @@ static Ref
 cvtfu64(Function *fn, enum irclass from, Ref x) {
    Block *t, *f, *merge;
    Ref tmp, phiarg[2];
-   /* if (x < 2p63) cvtfXs(x) else (cvtfXs(x - 2p63) | (1<<63)) */
+   /* if (x >= 2p63) cvtfXs(x - 2p63) ^ (1<<63) else cvtfXs(x) */
    Ref max = mkfltcon_np(from, 0x1.0p63);
    enum op cvt = from == KF32 ? Ocvtf32s : from == KF64 ? Ocvtf64s : Ocvtf80s;
-   putcondbranch(fn, irbinop(fn, Olth, from, x, max), t = newblk(fn), f = newblk(fn));
+   putcondbranch(fn, irbinop(fn, Ogte, from, x, max), t = newblk(fn), f = newblk(fn));
 
    useblk(fn, t);
-   phiarg[0] = irunop(fn, cvt, KI64, x);
+   tmp = irbinop(fn, Osub, from, x, max);
+   tmp = irunop(fn, cvt, KI64, tmp);
+   phiarg[0] = irbinop(fn, Oxor, KI64, tmp, mkintcon(KI64, 1ull<<63));
    putbranch(fn, merge = newblk(fn));
 
    useblk(fn, f);
-   tmp = irbinop(fn, Osub, from, x, max);
-   tmp = irunop(fn, cvt, KI64, tmp);
-   phiarg[1] = irbinop(fn, Oior, KI64, tmp, mkintcon(KI64, 1ull<<63));
+   phiarg[1] = irunop(fn, cvt, KI64, x);
    putbranch(fn, merge);
 
    useblk(fn, merge);
