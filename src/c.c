@@ -4439,11 +4439,12 @@ compileexpr(Function *fn, const Expr *ex, bool discard) {
       if (!iscomplex(sub->ty) || discard) {
          l = compileexpr(fn, sub, discard);
          if (discard) return NOREF;
-         l = scalarcvt(fn, ex->ty, sub->ty, l);
+         cls = type2cls[scalartypet(sub->ty)];
       } else {
          l = complex2scalar(fn, mktype(TYBOOL), sub);
+         return op == Oneq ? l : irbinop(fn, Oxor, KI32, l, mkintcon(KI32, 1));
       }
-      r = mkintcon(cls, 0);
+      r = kisflt(cls) ? mkfltcon_np(cls, 0.0) : ZEROREF;
       return irbinop(fn, op, cls, l, r);
    case EDEREF:
       discard &= (ex->qual & QVOLATILE) == 0;
