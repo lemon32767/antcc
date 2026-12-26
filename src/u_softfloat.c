@@ -159,7 +159,8 @@ f80toi(float80 f) {
    return (abs^-f.s) + f.s;
 }
 
-s64int f80tol(float80 f) {
+s64int
+f80tol(float80 f) {
    int sh = 0x403E - f.e;
    if (sh >= 64) return 0;
    if (sh <= 0) return LLONG_MIN;
@@ -247,12 +248,10 @@ static struct u128
 u128sub(u64int xhi, u64int xlo, u64int yhi, u64int ylo) {
    return (struct u128){xlo-ylo, xhi-yhi-(xlo<ylo)};
 }
-
 static bool
 u128lte(struct u128 x, struct u128 y) {
    return x.h == y.h ? x.l <= y.l : x.h < y.h;
 }
-
 static struct u128
 u128shrjam(u64int hi, u64int lo, int s) {
    if (!s) return (struct u128){lo, hi};
@@ -281,7 +280,6 @@ static struct u128
 mul64sh32to128(u64int x, uint y) {
    u64int mid = (u64int)(uint)x * y;
    return (struct u128){mid<<32, (x>>32)*y + (mid>>32)};
-
 }
 
 static float80
@@ -449,15 +447,17 @@ int
 f80fmt(char *buf, size_t n, const char *fmt, float80 x) {
    if (f80isnan(x)) return snprintf(buf, n, "%s", &"-nan"[1^x.s]);
    if (f80isinf(x)) return snprintf(buf, n, "%s", &"-inf"[1^x.s]);
-   if (!x.m) return snprintf(buf, n, "%s0.0", &"-"[1^x.s]);
-   /* this function is only for debug printing so 2ision is not too important */
+   /* this function is only for debug printing so precision is not too important..
+    * print as a double unless the conversion overflows/underflows (fallback to
+    * the trivial hex formatting) */
    double d = f80tofd(x);
-   if (isinf(d) || d == 0.0 || *fmt == 'x') {
+   if (isinf(d) || (d == 0.0 && x.m) || *fmt == 'x') {
       int e = x.e;
       NORMALIZE(x.m, e);
-      u64int frac = x.m<<1;
-      frac >>= ctz_nonzero(frac);
-      return snprintf(buf, n, "%s1.%llxp%d", &"-"[1^x.s], frac, e - 16383);
+      char frac[20];
+      snprintf(frac, sizeof frac, "%016llx", x.m<<1);
+      for (char *p = frac+15; *p == '0' && p != frac; --p) *p = 0;
+      return snprintf(buf, n, "%s0x1.%sp%d", &"-"[1^x.s], frac, e - 16383);
    }
    return snprintf(buf, n, *fmt == 'g' ? "%g" : "%f", d);
 }

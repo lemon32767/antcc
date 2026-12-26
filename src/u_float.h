@@ -15,7 +15,7 @@ typedef struct float80 {
       struct {u64int m; ushort e;};
    };
 #else
-   bool s;
+   char s;
    ushort e;
    u64int m;
 #endif
