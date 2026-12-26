@@ -476,18 +476,16 @@ scunget(const char **sp, int c) {
    if (c) --*sp;
 }
 
-static long long
+static s64int
 scanexp(const char **sp) {
    const char *p = *sp;
-   int neg = 0;
-   unsigned d;
-
+   bool neg = 0;
    if (*p=='+' || *p=='-')
       neg = (*p=='-'), ++p;
-   d = (uchar)*p - '0';
+   uint d = (uchar)*p - '0';
    if (d >= 10U)
       return LLONG_MIN;
-   long long y = 0;
+   s64int y = 0;
    for (; (d = (uchar)*p - '0') < 10U; ++p) {
       if (y <= (LLONG_MAX - (int)d)/10)
          y = 10*y + d;
@@ -508,12 +506,10 @@ decfloat(const char **ps, bool sign) {
    };
    const char *p = *ps, *start = p;
    uint x[KMAX];
-   int c, i, j, k, a, z;
    s64int lrp = 0, dc = 0, e10;
    bool gotdig = 0, gotrad = 0, sticky = 0;
-   int rp, e2;
 
-   j = k = 0;
+   int j = 0, k = 0, c;
    x[0] = 0;
    /* Don't let leading zeros consume buffer space */
    while ((c = scget(&p)) == '0') gotdig = 1;
@@ -567,10 +563,7 @@ decfloat(const char **ps, bool sign) {
       k++;
    }
 
-   a = 0;
-   z = k;
-   e2 = 0;
-   rp = (int)lrp;
+   int a = 0, z = k, e2 = 0, rp = (int)lrp;
 
    /* Align radix point to B1B digit boundary */
    if (rp % 9) {
@@ -620,7 +613,7 @@ decfloat(const char **ps, bool sign) {
    /* Downscale until exactly the desired number of bits are left */
    for (;;) {
       uint carry = 0;
-      int sh = 1;
+      int sh = 1, i;
       for (i=0; i<3; i++) {
          k = (a+i) & MASK;
          if (k == z || x[k] < th[i]) {
@@ -652,7 +645,7 @@ decfloat(const char **ps, bool sign) {
    /* Assemble desired 64 bits into integer */
    u64int y = 0;
    int ov = 0;
-   for (i=0; i<3; i++) {
+   for (int i=0; i<3; i++) {
       uint d;
       if (((a+i) & MASK) == z) {
          x[z] = 0;
