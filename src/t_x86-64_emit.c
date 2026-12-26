@@ -917,11 +917,6 @@ DEFINSTR1(Xfild,
    {4, PMEM, 0, O("\xDB"), EN_M, .ext=0}, /* FILD m32int */
    {8, PMEM, 0, O("\xDF"), EN_M, .ext=5, .norexw=1}, /* FILD m64int */
 )
-DEFINSTR1(Xfst,
-   {-1, PFST, 0, O("\xDD\xD0"), EN_O},     /* FST st(i) */
-   { 8, PMEM, 0, O("\xDD"), EN_M, .ext=2}, /* FST m64fp */
-   { 4, PMEM, 0, O("\xD9"), EN_M, .ext=2}, /* FST m32fp */
-)
 DEFINSTR1(Xfstp,
    {16, PMEM, 0, O("\xDB"), EN_M, .ext=7}, /* FSTP m80fp */
    { 8, PMEM, 0, O("\xDD"), EN_M, .ext=3}, /* FSTP m64fp */
