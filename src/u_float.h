@@ -3,10 +3,9 @@
 #include "antcc.h"
 #include <float.h>
 
+#undef NATIVE_F80_LDBL
 #if LDBL_MANT_DIG == 64
 #define NATIVE_F80_LDBL 1
-#else
-#define NATIVE_F80_LDBL 0 
 #endif
 
 typedef struct float80 {
@@ -22,7 +21,12 @@ typedef struct float80 {
 #endif
 } float80;
 
+#define F80INF  ((float80){.e=0x7FFF,.m=0x8000000000000000ull})
+#define F80NAN  ((float80){.e=0x7FFF,.m=0xC000000000000000ull})
+#define F80NANS ((float80){.e=0x7FFF,.m=0xA000000000000000ull})
+
 #if NATIVE_F80_LDBL
+
 #define F80(x) ((float80){.ld=(x)})
 #define f80tofd(x) ((double)(x).ld)
 #define f80tofs(x) ((float)(x).ld)
@@ -48,8 +52,23 @@ long double strtold(const char *restrict, char **restrict);
 
 #else
 
-#endif
+float80 itof80(int), utof80(uint), fstof80(float), fdtof80(double), ultof80(u64int), ltof80(s64int);
+#define F80(x) _Generic(+(x), int: itof80,  \
+                             uint: utof80,  \
+                            float: fstof80, \
+                           double: fdtof80, \
+                           u64int: ultof80, \
+                           s64int: ltof80)(x)
+double f80tofd(float80); float  f80tofs(float80);
+int    f80toi(float80);  uint   f80tou(float80);
+s64int f80tol(float80);  u64int f80toul(float80);
+float80 f80add(float80,float80), f80sub(float80,float80), f80mul(float80,float80), f80div(float80,float80);
+float80 f80neg(float80);
+bool f80equ(float80,float80), f80lth(float80,float80), f80gth(float80,float80),
+     f80lte(float80,float80), f80gte(float80,float80);
+float80 strtof80(const char *, char **);
+char *f80enc(void *, size_t, float80);
+float80 f80dec(void *);
+int f80fmt(char *, size_t, const char *, float80);
 
-#define F80INF  ((float80){.e=0x7FFF,.m=0x8000000000000000ull})
-#define F80NAN  ((float80){.e=0x7FFF,.m=0xC000000000000000ull})
-#define F80NANS ((float80){.e=0x7FFF,.m=0xA000000000000000ull})
+#endif

@@ -9,7 +9,7 @@ srcs=a_main.c           a_targ.c          a_cincludes.c      a_rtpack.c   a_sys.
      obj.c              o_elf.c                                                                         \
      t_aarch64_aapcs.c  t_aarch64_emit.c  t_aarch64_isel.c                                              \
      t_x86-64_emit.c    t_x86-64_isel.c   t_x86-64_sysv.c                                               \
-     u_io.c             u_mem.c                                                                         \
+     u_io.c             u_mem.c           u_softfloat.c                                                 \
      z_miniz.c
 libantrt1_srcs=divc3.inc      divdc3.c        divsc3.c       dso_handle.c  \
                _int.h         _math.h         mulc3.inc      muldc3.c      \
