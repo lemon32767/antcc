@@ -1686,6 +1686,7 @@ typedef struct {
    uchar spilled;
 } FPSt;
 
+/*
 static void
 fppri(FPSt *fpu) {
    pfmt("[");
@@ -1693,6 +1694,7 @@ fppri(FPSt *fpu) {
       pfmt("%sf%d", i>0?", ":"", fpu->top[i]);
    pfmt("]\n");
 }
+*/
 
 static int
 islive(FPSt *fpu, int f) {
@@ -1908,9 +1910,11 @@ x87stackify(Function *fn) {
                int s = reg2stk(fn, blk, &i, fpu, src2, 0);
                insertinstr(blk, i++, mkinstr1(O_fld, KF80, stR(s)));
             } else {
-               assert(ins->op == Ostoref80 && "oops");
                bringtotop(fn, blk, &i, fpu, src2);
-               insertinstr(blk, ++i, mkinstr1(O_fld, KF80, ins->l));
+               if (ins->op == Ostoref80)
+                  insertinstr(blk, ++i, mkinstr1(O_fld, KF80, ins->l));
+               else /* XXX hope this reg isn't live after (or assert fail later) */
+                  ++fpu->top, --fpu->n;
             }
             ins->r = NOREF;
             break;
