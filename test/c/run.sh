@@ -11,9 +11,27 @@ x() {
     echo + "$@">>log.txt
     "$@" 2>> log.txt
 }
+target_triple() {
+    prev=
+    for arg in $CFLAGS; do
+        case "$prev" in
+        -target|--target) echo "$arg"; return ;;
+        esac
+        prev=$arg
+    done
+    $ANTCC -print-target-triple 2>/dev/null
+}
 run() {
-    ntest=$(( ntest + 1 ))
     f="$(basename "$1")"
+    target=$(awk '/\/\* TARGET:.*$/ {ORS=" ";for (i=3;i<NF;++i)print $i;ORS="\n";print""}' "$f" | sed 's/[[:space:]]*$//')
+    if [ -n "$target" ]; then
+        triple=$(target_triple)
+        case "$triple" in
+        *"$target"*) ;;
+        *) echo --- !skip "$f"; return ;;
+        esac
+    fi
+    ntest=$(( ntest + 1 ))
     expected=build/"$(echo "$f" | sed 's/\.c$/.expected/')"
     echo ----  "$f" ---- >> log.txt
     mkdir -p build/
