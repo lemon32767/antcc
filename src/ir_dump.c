@@ -87,15 +87,16 @@ static int
 prityp(WriteBuf *buf, IRType typ) {
    if (!typ.isagg)
       return bfmt(buf, HTYP"%s"H, clsname[typ.cls]);
-   else {
-      const TypeData *td = &typedata[typ.dat];
-      const char *tag = td->t == TYSTRUCT ? "struct" : "union";
-      int n = bfmt(buf, HKWD"%s"H, tag);
-      if (tagtypetags[td->id])
-         return n + bfmt(buf, HTYP".%s.%d"H, tagtypetags[td->id], td->id);
-      else
-         return n + bfmt(buf, HTYP".%d"H, td->id);
-   }
+   const TypeData *td = &typedata[typ.dat];
+   if (iscomplext(td->t))
+      return bfmt(buf, HTYP"<complex %ty>"H, td->child);
+   assert(isaggt(td->t));
+   const char *tag = td->t == TYSTRUCT ? "struct" : "union";
+   int n = bfmt(buf, HKWD"%s"H, tag);
+   if (tagtypetags[td->id])
+      return n + bfmt(buf, HTYP".%s.%d"H, tagtypetags[td->id], td->id);
+   else
+      return n + bfmt(buf, HTYP".%d"H, td->id);
 }
 
 static const char *intrinname[] = {

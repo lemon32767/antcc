@@ -152,22 +152,14 @@ load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar r2off,
    if (align >= 4) {
       for (int i = 0; i < nabi; ++i) {
          Instr ins = {0};
-         Ref temp;
-         switch (ins.cls = abi[i].ty.cls) {
-         default: assert(!"abi k?");
-         case KI32: ins.op = Oloadu32; break;
-         case KI64: ins.op = Oloadi64; break;
-         case KF32: ins.op = Oloadf32; break;
-         case KF64: ins.op = Oloadf64; break;
-         }
+         ins.op = cls2load[ins.cls = abi[i].ty.cls];
          if (i == 0)
             ins.l = src;
          else {
             Instr adr = mkinstr2(Oadd, KPTR, src, mkref(RICON, r2off));
             ins.l = insertinstr(blk, (*curi)++, adr);
          }
-         temp = insertinstr(blk, (*curi)++, ins);
-         out[i] = temp;
+         out[i] = insertinstr(blk, (*curi)++, ins);
       }
    } else {
       for (int i = 0; i < nabi; ++i) {

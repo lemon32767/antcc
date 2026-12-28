@@ -3,12 +3,9 @@
 
 static int classify(uchar cls[2], const TypeData *td, uint off);
 
-static void
+static bool
 clsscalar(uchar cls[2], uint off, Type ty) {
-   if (iscomplex(ty)) {
-      classify(cls, &typedata[complex2struct(ty).dat], off);
-      return;
-   }
+   if (iscomplex(ty)) return classify(cls, &typedata[complex2struct(ty).dat], off);
    enum irclass k = type2cls[scalartypet(ty)];
    uchar *fcls = &cls[off/8];
    if (isflt(ty)) { /* SSE */
@@ -22,6 +19,7 @@ clsscalar(uchar cls[2], uint off, Type ty) {
    }
    if (off % 8 >= 4 && cls2siz[*fcls] < 8)
       *fcls = kisint(*fcls) ? KI64 : KF64;
+   return 1;
 }
 
 static int
@@ -40,7 +38,8 @@ classifyarr(uchar cls[2], Type ty, uint off) {
          if (!classifyarr(cls, chld, offx))
             return cls[0] = cls[1] = 0;
       } else {
-         clsscalar(cls, offx, chld);
+         if (!clsscalar(cls, offx, chld))
+            return cls[0] = cls[1] = 0;
       }
    }
    return !!cls[0] + !!cls[1];
@@ -51,6 +50,13 @@ classify(uchar cls[2], const TypeData *td, uint off) {
    uint siz = alignup(td->siz, 4);
    if (siz > 16) /* MEMORY */
       return 0;
+   if (iscomplext(td->t)) {
+      if (type2cls[td->child.t] == KF80)
+         return cls[0] = cls[1] = 0;
+      if (!clsscalar(cls, off, td->child) || !clsscalar(cls, off+typesize(td->child), td->child))
+         return cls[0] = cls[1] = 0;
+      goto End;
+   }
    assert(isaggt(td->t));
    for (int i = 0; i < td->nmemb; ++i) {
       FieldData *fld = &td->fld[i].f;
@@ -66,11 +72,13 @@ classify(uchar cls[2], const TypeData *td, uint off) {
          if (!classifyarr(cls, fld->t, off + fld->off))
             return cls[0] = cls[1] = 0;
       } else if (isflt(fld->t) && type2cls[scalartypet(fld->t)] == KF80) { /* X87 -> MEMORY */
-         return 0;
+         return cls[0] = cls[1] = 0;
       } else {
-         clsscalar(cls, fld->off + off, fld->t);
+         if (!clsscalar(cls, fld->off + off, fld->t))
+            return cls[0] = cls[1] = 0;
       }
    }
+End:
    return !!cls[0] + !!cls[1];
 }
 
@@ -140,9 +148,16 @@ abiret(int r[2], uchar cls[2], uchar *r2off, int *ni, IRType typ) {
       else *r = kisflt(typ.cls) ? XMM0 : RAX;
       return 1;
    }
+   const TypeData *td = &typedata[typ.dat];
+   if (iscomplext(td->t) && type2cls[td->child.t] == KF80) {
+      *r2off = 16;
+      cls[0] = cls[1] = KF80;
+      r[0] = FP0, r[1] = FP1;
+      return 2;
+   }
 
    cls[0] = cls[1] = 0;
-   int ret = classify(cls, &typedata[typ.dat], 0);
+   int ret = classify(cls, td, 0);
    if (!ret) { /* MEMORY */
       assert(*ni == 0);
       r[0] = RAX; /* on return should contain result location address */

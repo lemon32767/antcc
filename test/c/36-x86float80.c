@@ -4,6 +4,7 @@ ok
 */
 #include <stdio.h>
 #include <assert.h>
+#include <complex.h>
 
 typedef unsigned long long u64;
 
@@ -66,6 +67,14 @@ static int lte(long double a, long double b) { return a<=b; }
 static int gte(long double a, long double b) { return a>=b; }
 static int equ(long double a, long double b) { return a==b; }
 static int neq(long double a, long double b) { return a!=b; }
+
+static long double creal_l(complex long double z) { return ((long double *)&z)[0]; }
+static long double cimag_l(complex long double z) { return ((long double *)&z)[1]; }
+static complex long double cid(complex long double z) { return z; }
+static complex long double caddl(complex long double a, complex long double b) { return a+b; }
+static complex long double cmull(complex long double a, complex long double b) { return a*b; }
+static complex long double cdivl(complex long double a, complex long double b) { return a/b; }
+static complex long double cscale_l(complex long double a, long double s) { return a*s; }
 
 int
 main(void) {
@@ -134,5 +143,25 @@ main(void) {
             printf("bad %Lg %.2s %Lg -> %d (%d)\n", a, &"<\0>\0<=>===!="[k*2], b, rc[k], e);
       }
    }
+
+   volatile long double cr = 3.0l, ci = -4.0l;
+   complex long double ca = cr + ci * 1.0iL;
+   complex long double cb = 1.0l + 1.0iL;
+   complex long double z = cid(ca);
+   assert(lbiteq(creal_l(z), 3.0l));
+   assert(lbiteq(cimag_l(z), -4.0l));
+   z = caddl(ca, cb);
+   assert(lbiteq(creal_l(z), 4.0l));
+   assert(lbiteq(cimag_l(z), -3.0l));
+   z = cmull(ca, cb);
+   assert(lbiteq(creal_l(z), 7.0l));
+   assert(lbiteq(cimag_l(z), -1.0l));
+   z = cdivl(ca, cb);
+   assert(lbiteq(creal_l(z), -0.5l));
+   assert(lbiteq(cimag_l(z), -3.5l));
+   z = cscale_l(ca, 2.0l);
+   assert(lbiteq(creal_l(z), 6.0l));
+   assert(lbiteq(cimag_l(z), -8.0l));
+
    puts("ok");
 }
