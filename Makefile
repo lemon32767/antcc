@@ -11,9 +11,10 @@ srcs=a_main.c           a_targ.c          a_cincludes.c      a_rtpack.c   a_sys.
      t_x86-64_emit.c    t_x86-64_isel.c   t_x86-64_sysv.c                                               \
      u_io.c             u_mem.c           u_softfloat.c                                                 \
      z_miniz.c
-libantrt1_srcs=divc3.inc      divdc3.c        divsc3.c       dso_handle.c  \
-               _int.h         _math.h         mulc3.inc      muldc3.c      \
-               mulsc3.c       popcountdi2.c   popcountsi2.c
+libantrt1_srcs=divc3.inc      divdc3.c        divsc3.c       dso_handle.c \
+               _int.h         _math.h         mulc3.inc      muldc3.c     \
+               mulsc3.c       multc3.c        divtc3.c                    \
+			   popcountdi2.c   popcountsi2.c
 
 src=$(srcs:%=src/%)
 obj=$(src:src/%.c=$(BUILDDIR)/%.o)
