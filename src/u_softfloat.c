@@ -5,7 +5,7 @@
 
 #if !NATIVE_F80_LDBL
 
-/* this implementation is based on Berkeley SoftFloat */
+/** this implementation is based on Berkeley SoftFloat (BSD-3 License) **/
 
 #define BIT(x) (1ull<<(x))
 
@@ -462,7 +462,7 @@ f80fmt(char *buf, size_t n, const char *fmt, float80 x) {
    return snprintf(buf, n, *fmt == 'g' ? "%g" : "%f", d);
 }
 
-/** adapted from musl src/internal/floatscan.c **/
+/** adapted from musl <src/internal/floatscan.c> (MIT license) **/
 
 static int
 scget(const char **sp) {
