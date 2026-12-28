@@ -167,8 +167,8 @@ compcomplexex(Function *fn, const Expr *ex, bool discard) {
       } else RuntimeCall: { /* complex * complex */
          /* call runtime function */
          static const char *rtfn[][3] = {
-            {"__mulsc3", "__muldc3", "__multc3"},
-            {"__divsc3", "__divdc3", "__divtc3"},
+            {"__mulsc3", "__muldc3", "__mulxc3"},
+            {"__divsc3", "__divdc3", "__divxc3"},
          };
          Instr ins = {Ocall, KPTR};
          IRType typ = mkirtype(ex->ty);

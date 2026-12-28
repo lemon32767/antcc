@@ -13,7 +13,7 @@ srcs=a_main.c           a_targ.c          a_cincludes.c      a_rtpack.c   a_sys.
      z_miniz.c
 libantrt1_srcs=divc3.inc       divdc3.c        divsc3.c       dso_handle.c \
                _int.h          _math.h         mulc3.inc      muldc3.c     \
-               mulsc3.c        multc3.c        divtc3.c                    \
+               mulsc3.c        mulxc3.c        divxc3.c                    \
                popcountdi2.c   popcountsi2.c
 
 src=$(srcs:%=src/%)
