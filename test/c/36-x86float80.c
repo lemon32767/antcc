@@ -1,5 +1,6 @@
 /* TARGET: x86_64 */
 /* EXPECT:
+525.218825
 ok
 */
 #include <stdio.h>
@@ -75,6 +76,12 @@ static complex long double caddl(complex long double a, complex long double b) {
 static complex long double cmull(complex long double a, complex long double b) { return a*b; }
 static complex long double cdivl(complex long double a, complex long double b) { return a/b; }
 static complex long double cscale_l(complex long double a, long double s) { return a*s; }
+
+long double powl1(long double q, unsigned n) {
+   long double z = q;
+   while (n--) z *= q;
+   return z;
+}
 
 int
 main(void) {
@@ -163,5 +170,6 @@ main(void) {
    assert(lbiteq(creal_l(z), 6.0l));
    assert(lbiteq(cimag_l(z), -8.0l));
 
+   printf("%.10Lg\n", powl1(3.5000001l, 4));
    puts("ok");
 }
