@@ -441,7 +441,7 @@ binop(CComp *cm, Expr *ex, enum evalmode mode) {
 }
 
 static bool
-tryreadconst(Expr *ex) {
+tryreadconst(CComp *cm, Expr *ex) {
    assert(ex->t == ESYM);
    const struct Decl *decl = &declsbuf.p[ex->decl];
    assert(decl->ty.bits == ex->ty.bits && isarith(ex->ty));
@@ -465,6 +465,10 @@ tryreadconst(Expr *ex) {
    case   8: ex->u = rd64targ(dat); break;
    case F|4: ex->fs = rdf32targ(dat); break;
    case F|8: ex->fd = rdf64targ(dat); break;
+   case F|16: assert(type2cls[scalartypet(ex->ty)] == KF80);
+              if (!cm) return 0;
+              ex->f80 = f80dup(cm, f80dec(dat));
+              break;
    default: assert(!"nyi");
    }
    return 1;
@@ -512,7 +516,7 @@ eval(CComp *cm, Expr *ex, enum evalmode mode) {
             return 1;
          }
       } else if (mode == EVFOLD && isarith(ex->ty)) {
-         return tryreadconst(ex);
+         return tryreadconst(cm, ex);
       }
       return 0;
    case ESTRLIT: case ESSYMREF:

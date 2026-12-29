@@ -170,6 +170,10 @@ main(void) {
    assert(lbiteq(creal_l(z), 6.0l));
    assert(lbiteq(cimag_l(z), -8.0l));
 
+   static const long double kstP = 3.14L;
+   struct { char test[(int)(kstP*10.0L)]; } t; //extension
+   assert(sizeof t == 31);
+
    printf("%.10Lg\n", powl1(3.5000001l, 4));
    puts("ok");
 }
