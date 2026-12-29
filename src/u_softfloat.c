@@ -178,7 +178,7 @@ u64int
 f80toul(float80 f) {
    if (f80isnan(f)) return 1ull<<63;
    /* if (x < 2p63) (s64int)(x) else ((s64int)(x - 2p63) ^ (1<<63)) */
-   float80 k2p63 = ultof80(1ull<63);
+   float80 k2p63 = F80(1ull<<63);
    if (f80lth(f, k2p63)) return f80tol(f);
    return f80tol(f80sub(f, k2p63)) ^ BIT(63);
 }
