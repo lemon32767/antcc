@@ -1725,7 +1725,7 @@ fkill(Function *fn, Block *blk, int *curi, FPSt *fpu, int f) {
 
 static void
 fkillexcept(Function *fn, Block *blk, int *curi, FPSt *fpu, int xf1, int xf2) {
-   assert((uint)xf1 < 8 && (uint)xf1 < 8);
+   assert((uint)xf1 < 8 && (uint)xf2 < 8);
    for (int i = 0; i < fpu->n; ++i) {
       if (fpu->top[i] == xf1 || fpu->top[i] == xf2) continue;
 
