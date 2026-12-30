@@ -37,7 +37,7 @@ hashtd(const TypeData *td) {
       if (td->flag & TFVLA) goto Id;
       h = hashb(h, &td->arrlen, sizeof td->arrlen);
       /* fallthru */
-   case TYPTR:
+   case TYPTR: case TYCOMPLEXF: case TYCOMPLEX: case TYCOMPLEXL:
       h = hashb(h, &td->child, sizeof td->child);
       break;
    case TYSTRUCT:
@@ -69,7 +69,7 @@ tdequ(const TypeData *a, const TypeData *b) {
       if (a->flag & TFVLA) return (b->flag & TFVLA) && a->id == b->id;
       if (b->flag & TFVLA) return (a->flag & TFVLA) && a->id == b->id;
       return a->arrlen == b->arrlen && a->child.bits == b->child.bits;
-   case TYPTR:
+   case TYPTR: case TYCOMPLEXF: case TYCOMPLEX: case TYCOMPLEXL:
       return a->child.bits == b->child.bits;
    case TYSTRUCT:
    case TYUNION:
@@ -241,6 +241,7 @@ mktagtype(internstr name, TypeData *td) {
 
 static bool
 getfieldrec(FieldData *res, uint off, const TypeData *td, internstr name) {
+   assert(isaggt(td->t));
 Begin:
    for (int i = 0; i < td->nmemb; ++i) {
       NamedField *fld = &td->fld[i];
@@ -427,16 +428,9 @@ complex2struct(Type t) {
    assert(iscomplex(t));
    static Type cache[3];
    if (cache[t.t-TYCOMPLEXF].t) return cache[t.t-TYCOMPLEXF];
-   static const char *names[] = {
-      "complex$float", "complex$double", "complex$longdouble"
-   };
    Type base = mktype(t.t - TYCOMPLEXF + TYFLOAT);
-   return cache[t.t-TYCOMPLEXF] = mktagtype(intern(names[t.t-TYCOMPLEXF]), &(TypeData){
-      TYSTRUCT, .fld = (NamedField [2]){
-         {intern("real"), {.t = base, .off = 0}},
-         {intern("imag"), {.t = base, .off = typesize(base)}},
-      }, .nmemb = 2, .align = typealign(base), .siz = typesize(base) * 2
-   });
+   TypeData td = {t.t, .child = base, .align = typealign(base), .siz = typesize(base) * 2};
+   return cache[t.t-TYCOMPLEXF] = (Type){.t=TYSTRUCT, .dat=interntd(&td)};
 }
 
 /* vim:set ts=3 sw=3 expandtab: */

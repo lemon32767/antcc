@@ -1,6 +1,7 @@
 #include "ir.h"
 #include "obj.h"
 #include "u_endian.h"
+#include "u_float.h"
 
 static int nextdat;
 
@@ -26,8 +27,14 @@ prilitdat(const IRDat *dat, const char *prefix, bool hl) {
       bfmt(out, prefix), bfmt(out, HCON"%'S"H, p, dat->siz-1);
    } else if (dat->ctype.t == TYFLOAT) {
       bfmt(out, prefix), bfmt(out, HCON"%f"H, rdf32targ(p));
-   } else if (dat->ctype.t == TYDOUBLE) {
+   } else if (dat->ctype.t == TYDOUBLE) Dbl: {
       bfmt(out, prefix), bfmt(out, HCON"%f"H, rdf64targ(p));
+   } else if (dat->ctype.t == TYLDOUBLE) {
+      bfmt(out, prefix);
+      switch (targ_ldblbits) { default: assert(0);
+      case 64: goto Dbl;
+      case 80: bfmt(out, HCON"%h"H, f80dec(p)); break;
+      }
    } else if (dat->ctype.t == TYVLONG) {
       bfmt(out, prefix), bfmt(out, HCON"0x%lx"H, rd64targ(p));
    } else l = 0;
@@ -73,22 +80,23 @@ pridat(const IRDat *dat) {
 }
 
 const char *clsname[] = {
-   "?", "i32", "i64", "ptr", "f32", "f64", "i8", "i16"
+   "?", "i32", "i64", "ptr", "f32", "f64", "f80", "i8", "i16"
 };
 
 static int
 prityp(WriteBuf *buf, IRType typ) {
    if (!typ.isagg)
       return bfmt(buf, HTYP"%s"H, clsname[typ.cls]);
-   else {
-      const TypeData *td = &typedata[typ.dat];
-      const char *tag = td->t == TYSTRUCT ? "struct" : "union";
-      int n = bfmt(buf, HKWD"%s"H, tag);
-      if (tagtypetags[td->id])
-         return n + bfmt(buf, HTYP".%s.%d"H, tagtypetags[td->id], td->id);
-      else
-         return n + bfmt(buf, HTYP".%d"H, td->id);
-   }
+   const TypeData *td = &typedata[typ.dat];
+   if (iscomplext(td->t))
+      return bfmt(buf, HTYP"<complex %ty>"H, td->child);
+   assert(isaggt(td->t));
+   const char *tag = td->t == TYSTRUCT ? "struct" : "union";
+   int n = bfmt(buf, HKWD"%s"H, tag);
+   if (tagtypetags[td->id])
+      return n + bfmt(buf, HTYP".%s.%d"H, tagtypetags[td->id], td->id);
+   else
+      return n + bfmt(buf, HTYP".%d"H, td->id);
 }
 
 static const char *intrinname[] = {
@@ -147,6 +155,7 @@ dumpref(WriteBuf *buf, enum op o, Ref ref) {
       case KPTR: n += bfmt(buf, HCON"%'lx"H, con->i); break;
       case KF32: n += bfmt(buf, HCON"%fs"H, con->fs); break;
       case KF64: n += bfmt(buf, HCON"%fd"H, con->fd); break;
+      case KF80: n += bfmt(buf, HCON"%hl"H, flt80conval(con)); break;
       default: assert(0);
       }
       if (con->deref) n += bfmt(buf, "]");

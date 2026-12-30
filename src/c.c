@@ -551,11 +551,11 @@ relationalcheck(const Expr *a, const Expr *b) {
 
 /* folding where a constant expression is required as an extension, with a warning */
 bool
-eval2xintcon(Expr *ex) {
+eval2xintcon(CComp *cm, Expr *ex) {
    if (!isint(ex->ty)) return 0;
    if (ex->t == ENUMLIT) return 1;
-   if (eval(ex, EVINTCONST)) return ex->t == ENUMLIT;
-   if (eval(ex, EVFOLD)) {
+   if (eval(cm, ex, EVINTCONST)) return ex->t == ENUMLIT;
+   if (eval(cm, ex, EVFOLD)) {
       warn(&ex->span, "expression is not a integer constant expression; "
                       "folding it here is an extension");
       return ex->t == ENUMLIT;
@@ -568,7 +568,7 @@ isnullpo(const Expr *ex) {
    while (ex->t == ECAST && ex->ty.bits == voidptr.bits)
       ex = ex->sub;
    if (iszero(*ex)) return 1;
-   return eval((Expr *)ex, EVINTCONST) /* GNU extension. should we warn? */
+   return eval(NULL, (Expr *)ex, EVINTCONST) /* GNU extension. should we warn? */
        && iszero(*ex);
 }
 
@@ -1268,9 +1268,14 @@ Unary:
    case TKNUMLIT:
    case TKCHRLIT:
       ex = mkexpr(ENUMLIT, tk.span, mktype(0), );
-      if (!(ty.t = parsenumlit(&ex.u, &ex.fd, &tk, 0)))
+      union numlit num;
+      if (!(ty.t = parsenumlit(&num, &tk, 0)))
          error(&tk.span, "bad %s literal %'tk", tk.t == TKNUMLIT ? "number" : "character", &tk);
-      if (ty.t == TYFLOAT || ty.t == TYCOMPLEXF) ex.fs = ex.fd;
+      if (ty.t == TYFLOAT || ty.t == TYCOMPLEXF) ex.fs = num.f;
+      else if ((ty.t == TYLDOUBLE || ty.t == TYCOMPLEXL) && targ_ldblbits == 80)
+         ex.f80 = anewcopy(&cm->exarena, float80, &num.f80);
+      else if (isflt(ty) || iscomplex(ty)) ex.fd = num.f;
+      else if (isint(ty)) ex.u = num.i;
       ex.ty.t = ty.t ? ty.t : TYINT;
       break;
    case TKWtrue: case TKWfalse:
@@ -1706,7 +1711,7 @@ iniwrite(CComp *cm, InitParser *ip, uint off, uint bitsiz, uint bitoff, Type ty,
          if (ex->ty.bits != ty.bits && ty.t != TYPTR) {
             tmp = mkexpr(ECAST, ex->span, ty, .sub = ex);
             e = &tmp;
-            assert(eval(e, EVSTATICINI));
+            assert(eval(cm, e, EVSTATICINI));
             if (e->t == ECMPLXLIT) goto Cmplx;
             assert(e->t == ENUMLIT);
          }
@@ -1716,6 +1721,7 @@ iniwrite(CComp *cm, InitParser *ip, uint off, uint bitsiz, uint bitoff, Type ty,
          case 2: wr16targ(p, e->u); break;
          case 4: isint(ty) ? wr32targ(p, e->u) : wrf32targ(p, e->fs); break;
          case 8: isint(ty) ? wr64targ(p, e->u) : wrf64targ(p, e->fd); break;
+         case 16: assert(isflt(ty) && targ_ldblbits == 80), f80enc(p, 16, *e->f80); break;
          } else {
             u64int mask = (bitsiz == 64 ? -1ull : (1ull << bitsiz) - 1) << bitoff;
             if (bitoff + bitsiz > siz*8) siz <<= 1; /* straddles an allocation boundary */
@@ -1733,13 +1739,14 @@ iniwrite(CComp *cm, InitParser *ip, uint off, uint bitsiz, uint bitoff, Type ty,
          if (ex->ty.bits != ty.bits && ty.t != TYPTR) {
             tmp = mkexpr(ECAST, ex->span, ty, .sub = ex);
             e = &tmp;
-            assert(eval(e, EVSTATICINI));
+            assert(eval(cm, e, EVSTATICINI));
             assert(e->t == ECMPLXLIT);
          }
          switch (siz) {
          default: assert(0);
          case 4*2: wrf32targ(p, e->cfs[0]), wrf32targ(p+siz/2, e->cfs[1]); break;
          case 8*2: wrf64targ(p, e->cfd[0]), wrf64targ(p+siz/2, e->cfd[1]); break;
+         case 16*2: assert(targ_ldblbits==80), f80enc(p, 16, e->f80[0]), f80enc(p+siz/2, 16, e->f80[1]); break;
          }
       } else if (ty.t == TYARRAY && ex->t == ESTRLIT) {
          uint n = ex->s.n * typesize(typechild(ty));
@@ -1788,7 +1795,7 @@ iniwriterec(CComp *cm, InitParser *ip, uint off, Expr *ex) {
    assert(ex->t == EINIT);
    for (InitElem *v = ex->init->vals; v; v = v->next) {
       if (v->ex.t == EINIT) iniwriterec(cm, ip, off + v->off, &v->ex);
-      else if (ip->ev && !eval(&v->ex, ip->ev) && ip->ev != EVFOLD) return 0;
+      else if (ip->ev && !eval(cm, &v->ex, ip->ev) && ip->ev != EVFOLD) return 0;
       else iniwrite(cm, ip, off + v->off, v->bitsiz, v->bitoff, v->ex.ty, &v->ex);
    }
    return 1;
@@ -1890,7 +1897,7 @@ Retry:
          if (targ.bits == ex.ty.bits && ex.t == EINIT) {
             if (!iniwriterec(cm, ip, ip->sub->off + off, &ex))
                goto CannotEval;
-         } else if (ip->ev && !eval(&ex, ip->ev) && ip->ev != EVFOLD) {
+         } else if (ip->ev && !eval(cm, &ex, ip->ev) && ip->ev != EVFOLD) {
          CannotEval:
             error(&ex.span, "cannot evaluate expression statically");
          } else {
@@ -1962,7 +1969,7 @@ designators(InitParser *ip, CComp *cm, bool eql) {
          if (expect(cm, ']', NULL)) joinspan(&span.ex, tk.span.ex);
          if (ip->sub->ty.t != TYARRAY)
             error(&ex.span, "array designator used with non-array type '%ty'", ip->sub->ty);
-         if (!eval2xintcon(&ex))
+         if (!eval2xintcon(cm, &ex))
             error(&ex.span, "array designator index is not an integer constant");
          else if (issigned(ex.ty) && ex.i < 0)
             error(&ex.span, "negative array designator index");
@@ -2057,7 +2064,7 @@ initializer(CComp *cm, Type *ty, uint align, enum evalmode ev, enum symflags sym
          if (!iniwriterec(cm, ip, 0, &ex))
             goto CannotEval;
       } else {
-         if (ev && !eval(&ex, ev) && ev != EVFOLD) CannotEval:
+         if (ev && !eval(cm, &ex, ev) && ev != EVFOLD) CannotEval:
             error(&ex.span, "cannot evaluate expression statically");
          else if (ev == EVSTATICINI || !isscalar(*ty))
             iniwrite(cm, ip, 0, 0, 0, *ty, &ex);
@@ -2340,7 +2347,7 @@ parse1attr(CComp *cm, Attrs *attr, Token *tk) {
    case ATTRaligned:
       if (nparam > 1) goto BadArgs;
       else if (nparam == 1) {
-         if (eval2xintcon(&params[0])) {
+         if (eval2xintcon(cm, &params[0])) {
             if (params[0].u && (!ispo2(params[0].u) || params[0].u > CMAXALIGN))
                error(&params[0].span, "invalid alignment %'ld", params[0].i);
             else
@@ -2499,7 +2506,7 @@ parseagg(CComp *cm, enum typetag tt, internstr name, int id) {
                error(&decl.span, "bit-field '%s' has non-integer type '%ty'", name, decl.ty);
             } else if (!isint(ex.ty)) {
                error(&ex.span, "integer constant expression has non-integer type '%ty'", decl.ty);
-            } else if (!eval2xintcon(&ex)) {
+            } else if (!eval2xintcon(cm, &ex)) {
                error(&ex.span, "cannot evaluate integer constant expression");
             } else if (ex.i < 0) {
                error(&ex.span, "bit-field '%s' has negative width '%ld'", name, ex.i);
@@ -2683,7 +2690,7 @@ parseenum(CComp *cm, internstr name, const Span *span, int id, enum typetag base
       attrspec(cm, &decl.attr);
       if (match(cm, NULL, '=') || (peek(cm, NULL) == TKNUMLIT && !expect(cm, '=', NULL))) {
          Expr ex = expr(cm);
-         if (eval2xintcon(&ex)) {
+         if (eval2xintcon(cm, &ex)) {
             iota = ex.i;
             if (ex.ty.t != constty.t)
                inttyminmax(&tymin, &tymax, ex.ty.t);
@@ -2940,7 +2947,7 @@ alignasspec(CComp *cm) {
    } else {
       /* _Alignas ( <const-expr> )  */
       Expr ex = expr(cm);
-      if (!eval2xintcon(&ex)) {
+      if (!eval2xintcon(cm, &ex)) {
          error(&ex.span, "alignment is not an integer constant");
       } else if (ex.u && (!ispo2(ex.u) || ex.u > CMAXALIGN)) {
          error(&ex.span, "invalid alignment %'ld", ex.i);
@@ -3449,7 +3456,7 @@ declarator(DeclState *st, CComp *cm, Span span0, Attrs attr0, uint align) {
                   /* simulate unk-size VLA with a count of one, which is also what GCC seems to do */
                   decl.ty = mkvlarrtype(decl.ty, decl.qual, typesizeref(decl.ty).bits);
                }
-            } else if (vlaok && isint(ex->ty) && (!eval(ex, EVFOLD) || isvla(decl.ty))) {
+            } else if (vlaok && isint(ex->ty) && (!eval(cm, ex, EVFOLD) || isvla(decl.ty))) {
                /* VLA */
                if (cm->fn) {
                   Ref n = scalarcvt(cm->fn, mktype(targ_sizetype), ex->ty, compileexpr(cm->fn, ex, 0));
@@ -3463,7 +3470,7 @@ declarator(DeclState *st, CComp *cm, Span span0, Attrs attr0, uint align) {
                }
             } else {
                uint n = 0, z;
-               if (!eval2xintcon(ex)) {
+               if (!eval2xintcon(cm, ex)) {
                   error(&ex->span, "array length is not an integer constant");
                } else if (issigned(ex->ty) && ex->i < 0) {
                   error(&ex->span, "array length is negative");
@@ -3564,7 +3571,7 @@ pstaticassert(CComp *cm, Span *span) {
    joinspan(&span->ex, tk.span.ex);
    if (!msg.t && ccopt.cstd == STDC11)
       warn(span, "static assert without message is a C23 extension");
-   if (!eval2xintcon(&ex)) {
+   if (!eval2xintcon(cm, &ex)) {
       error(&ex.span, "static assert expression is not an integer constant");
    } else if (iszero(ex)) {
       if (msg.t)
@@ -3842,17 +3849,17 @@ expraddr(Function *fn, const Expr *ex) {
 Ref
 genload(Function *fn, Type t, Ref ref, bool volatyl) {
    if (!fn->curblk) return UNDREF;
-   Instr ins = {0};
-
    assert(isscalar(t));
-   ins.cls = type2cls[scalartypet(t)];
+   Instr ins = {.cls = type2cls[scalartypet(t)]};
    assert(ins.cls);
-   switch (typesize(t)) {
+   if (isint(t)) switch (typesize(t)) {
    case 1: ins.op = issigned(t) ? Oloads8 : Oloadu8; break;
    case 2: ins.op = issigned(t) ? Oloads16 : Oloadu16; break;
-   case 4: ins.op = isflt(t) ? Oloadf32 : issigned(t) ? Oloads32 : Oloadu32; break;
-   case 8: ins.op = isflt(t) ? Oloadf64 : Oloadi64; break;
+   case 4: ins.op = issigned(t) ? Oloads32 : Oloadu32; break;
+   case 8: ins.op = Oloadi64; break;
    default: assert(0);
+   } else {
+      ins.op = cls2load[ins.cls];
    }
    ins.l = ref;
    ins.f = INSVOLATILE &- volatyl;
@@ -3868,9 +3875,7 @@ genstore(Function *fn, Type t, Ref ptr, Ref val, bool volatyl) {
    switch (typesize(t)) {
    case 1: ins.op = Ostorei8; break;
    case 2: ins.op = Ostorei16; break;
-   case 4: ins.op = isflt(t) ? Ostoref32 : Ostorei32; break;
-   case 8: ins.op = isflt(t) ? Ostoref64 : Ostorei64; break;
-   default: assert(0);
+   default: ins.op = cls2store[type2cls[scalartypet(t)]]; break;
    }
    ins.l = ptr;
    ins.r = val;
@@ -4004,18 +4009,16 @@ scalarcvt(Function *fn, Type to, Type from, Ref ref) {
    if (kto == kfrom && to.t != TYBOOL) return ref;
 
    if (kisflt(kto) || kisflt(kfrom)) {
-      if (ref.t == RICON) {
-         assert(kisflt(kto) && kisint(kfrom));
-         return kto == KF32 ? mkfltscon(ref.i) : mkfltdcon(ref.i);
-      }
       if (kisflt(kto) && kfrom == KI32) op = issigned(from) ? Ocvts32f : Ocvtu32f;
       else if (to.t == TYBOOL && kisflt(kfrom))
          return irbinop(fn, Oneq, kfrom, ref, mkfltcon_np(kfrom, 0.0));
       else if (kisflt(kto) && kfrom == KI64) op = issigned(from) ? Ocvts64f : Ocvtu64f;
-      else if (kto == KF64 && kfrom == KF32) op = Ocvtf32f64;
-      else if (kto == KF32 && kfrom == KF64) op = Ocvtf64f32;
+      else if (kisflt(kto) && kfrom == KF32) op = Ocvtf32f;
+      else if (kisflt(kto) && kfrom == KF64) op = Ocvtf64f;
+      else if (kisflt(kto) && kfrom == KF80) op = Ocvtf80f;
       else if (kfrom == KF32) op = issigned(to) ? Ocvtf32s : Ocvtf32u;
       else if (kfrom == KF64) op = issigned(to) ? Ocvtf64s : Ocvtf64u;
+      else if (kfrom == KF80) op = issigned(to) ? Ocvtf80s : Ocvtf80u;
       else assert(0);
    } else {
       if (to.t == TYBOOL) {
@@ -4039,9 +4042,10 @@ narrow(Function *fn, enum irclass to, Type t, Ref ref, const ExprGetFld *fld) {
    assert(isscalar(t));
    if (targ_primsizes[tt] < cls2siz[to]) {
       enum op op;
-      if (isfltt(tt)) {
-         assert(to == KF32 && tt >= TYDOUBLE);
-         op = Ocvtf64f32;
+      if (isfltt(tt)) switch (type2cls[tt]) {
+         case KF64: assert(to == KF32), op = Ocvtf64f; break;
+         case KF80: assert(in_range(to, KF32, KF64)), op = Ocvtf80f; break;
+         default: assert(0);
       } else {
          static const enum op ext[5][2] = {
             [1] = {Oextu8, Oexts8}, [2] = {Oextu16, Oexts16}, [4] = {Oextu32, Oexts32}
@@ -4348,12 +4352,13 @@ arithbinop(Function *fn, enum op op, enum typetag tt, Ref l, Ref r) {
 
 bool
 knowntruthy(bool *t, Expr *ex) {
-   if (!eval(ex, EVFOLD)) return 0;
+   if (!eval(NULL, ex, EVFOLD)) return 0;
 
    switch (ex->t) {
    default: assert(0 && "!scalar?");
    case ENUMLIT:
-      *t = isflt(ex->ty) ? (ex->ty.t == TYFLOAT ? ex->fs : ex->fd) != 0.0
+      *t = ex->ty.t==TYLDOUBLE&&targ_ldblbits==80 ? !f80equ(*ex->f80, F80(0))
+                         : isflt(ex->ty) ? (ex->ty.t == TYFLOAT ? ex->fs : ex->fd) != 0.0
                          : ex->u != 0;
       break;
    case ESTRLIT: case ESSYMREF:
@@ -4394,8 +4399,11 @@ compileexpr(Function *fn, const Expr *ex, bool discard) {
    switch (ex->t) {
    case ENUMLIT:
       if (discard) return NOREF;
-      if (isflt(ex->ty))
-         return cls == KF32 ? mkfltscon(ex->fs) : mkfltdcon(ex->fd);
+      if (isflt(ex->ty)) switch (cls) { default: assert(0);
+         case KF32: return mkfltscon(ex->fs);
+         case KF64: return mkfltdcon(ex->fd);
+         case KF80: return mkflt80con(*ex->f80);
+      }
       return mkintcon(cls, ex->i);
    case ESYM:
       if (discard && !(ex->qual & QVOLATILE)) return NOREF;
@@ -4446,11 +4454,12 @@ compileexpr(Function *fn, const Expr *ex, bool discard) {
       if (!iscomplex(sub->ty) || discard) {
          l = compileexpr(fn, sub, discard);
          if (discard) return NOREF;
-         l = scalarcvt(fn, ex->ty, sub->ty, l);
+         cls = type2cls[scalartypet(sub->ty)];
       } else {
          l = complex2scalar(fn, mktype(TYBOOL), sub);
+         return op == Oneq ? l : irbinop(fn, Oxor, KI32, l, mkintcon(KI32, 1));
       }
-      r = mkintcon(cls, 0);
+      r = kisflt(cls) ? mkfltcon_np(cls, 0.0) : ZEROREF;
       return irbinop(fn, op, cls, l, r);
    case EDEREF:
       discard &= (ex->qual & QVOLATILE) == 0;
@@ -4963,12 +4972,12 @@ stmt(CComp *cm, Ref *stmtexprval, Type *stmtexprty) {
          /* case <expr> ':' */
          if (!cm->switchstmt) error(&tk.span, "'case' outside of switch statement");
          ex = constantexpr(cm);
-         if (!eval2xintcon(&ex))
+         if (!eval2xintcon(cm, &ex))
             error(&ex.span, "not an integer constant expression");
          else if (cm->switchstmt && ex.ty.bits != cm->switchstmt->condtype.bits) {
             Expr tmp = ex;
             ex = mkexpr(ECAST, ex.span, cm->switchstmt->condtype, .sub = &tmp);
-            bool ok = eval2xintcon(&ex);
+            bool ok = eval2xintcon(cm, &ex);
             assert(ok && "cast const int?");
             if (ex.i != tmp.i)
                warn(&ex.span, "overflow converting case value to switch condition type");

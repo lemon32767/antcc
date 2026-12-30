@@ -2,6 +2,7 @@
 
 #include "antcc.h"
 #include "c_type.h"
+#include "u_float.h"
 
 enum exprkind {
    EXXX, ENUMLIT, ECMPLXLIT, ESTRLIT, ESYM, ESSYMREF, EVAARG, EINIT, EGETF, ECALL, ECOND,
@@ -40,7 +41,7 @@ struct Expr {
             bool sext;
          } fld; /* EGETF */
       };
-      u64int u; s64int i; float fs; double fd; /* ENUMLIT */
+      u64int u; s64int i; float fs; double fd; const float80 *f80; /* ENUMLIT */
       float cfs[2]; double cfd[2]; /* ECMPLXLIT */
       struct {
          union {
@@ -187,7 +188,7 @@ extern Type cvalistty;
 int envadddecl(Env *env, const Decl *d);
 int putexterndecl(CComp *, const Span *, internstr name, internstr sym, Type);
 bool assigncheck(Type t, const Expr *src);
-bool eval2xintcon(Expr *);
+bool eval2xintcon(CComp *, Expr *);
 struct Function;
 union Ref expraddr(struct Function *, const Expr *);
 union Ref scalarcvt(struct Function *, Type to, Type from, union Ref);
@@ -226,9 +227,9 @@ enum evalmode {
 };
 
 /** eval.c **/
-bool eval(Expr *, enum evalmode);
+bool eval(CComp *, Expr *, enum evalmode);
 s64int intcast(enum typetag, s64int);
-bool numcast(Type, Expr *dst, const Expr *);
+bool numcast(CComp *, Type, Expr *dst, const Expr *);
 
 /** c_complex.c */
 union Ref complex2addr_cvt(struct Function *, Type, const Expr *);
@@ -236,6 +237,6 @@ union Ref complex2scalar(struct Function *fn, Type to, const Expr *ex);
 struct Ref2 cvt2complex(struct Function *fn, Type base, const Expr *ex);
 struct Ref2 compcomplexex(struct Function *, const Expr *, bool discard);
 void complexstore(struct Function *, Type base, union Ref, struct Ref2, bool volatyl);
-bool complexeval(Expr *, enum evalmode);
+bool complexeval(CComp *, Expr *, enum evalmode);
 
 /* vim:set ts=3 sw=3 expandtab: */

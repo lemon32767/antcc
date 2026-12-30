@@ -1,22 +1,10 @@
 #include "t_aarch64.h"
 #include "obj.h"
+#include "u_bits.h"
 
 #define isimm32(r) (iscon(r) && concls(r) == KI32)
 
 static int iflagsrc = -1;
-
-static inline uint
-clz(u64int x) {
-#if HAS_BUILTIN(clzll)
-   return __builtin_clzll(x);
-#else
-   int i = 0;
-   for (u64int mask = BIT(63); mask; ++i, mask >>= 1)
-      if (x & mask)
-         break;
-   return i;
-#endif
-}
 
 /* Encode logical immediate */
 bool
@@ -32,10 +20,10 @@ aarch64_logimm(uint *enc, enum irclass k, u64int x) {
           xa_b = xa - b,
           c = xa_b & (~xa_b + 1),
           mask;
-   uint clza = clz(a),
+   uint clza = bclz(64, a),
         d, outn;
    if (c != 0) {
-      d = clza - clz(c);
+      d = clza - bclz(64, c);
       mask = BIT(d) - 1;
       outn = 0;
    } else {
@@ -50,13 +38,13 @@ aarch64_logimm(uint *enc, enum irclass k, u64int x) {
       0x0000000000000001, 0x0000000100000001, 0x0001000100010001,
       0x0101010101010101, 0x1111111111111111, 0x5555555555555555,
    };
-   int i = clz(d) - 57;
+   int i = bclz(64, d) - 57;
    assert((uint)i < countof(M));
    u64int m = M[i];
    u64int y = (b - a) * m;
    if (y != x) return 0;
    if (enc) {
-      int clzb = b == 0 ? -1 : clz(b),
+      int clzb = b == 0 ? -1 : bclz(64, b),
           s = clza - clzb, r;
       if (neg) {
          s = d - s;
@@ -413,8 +401,8 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
       break;
    case Oneg: case Onot:
    case Ocvtf32s: case Ocvtf32u:
-   case Ocvtf32f64: case Ocvtf64s:
-   case Ocvtf64u: case Ocvtf64f32:
+   case Ocvtf32f: case Ocvtf64s:
+   case Ocvtf64u: case Ocvtf64f:
    case Ocvts32f: case Ocvtu32f:
    case Ocvts64f: case Ocvtu64f:
    case Oexts8: case Oextu8:

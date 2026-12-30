@@ -2,6 +2,7 @@ FRONTEND
 c atomics
 c va_arg 2reg structs
 cpp fix strify for str/chr with escapes (current #"\x00" -> "\0" bc rebuilt from parsed lit)
+c aarch64 soft f128 long double. probably want v128 ir class in the backend
 gnu cast to union
 gnu case range
 gnu designated initializers
@@ -28,13 +29,12 @@ stack lifetimes, alloca reuse
 better TCO. disable TCO with returns_twice callees (setjmp)
 need assembler for gnu asm
 mem2reg structs
+inline w/ struct return
 text assembly output? for debug&nice
 opt loop counted unroll, remove empty
 opt regalloc tweak spill costs, better copy coalescing
 opt regalloc interval splitting
-opt gvn @ https://doi.org/10.1145/207110.207154
 TLS dynamic model(s) for -fpic
-x87/f128 long doubles
 
 COMPILE w/o patches
 tcl

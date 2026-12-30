@@ -186,7 +186,12 @@ static Ref
 mapref(Ref *instrmap, SavedFunc *sv, Ref r) {
    assert(r.bits);
    if (r.t == RTMP) return instrmap[r.i];
-   if (r.t == RXCON) return newxcon(&sv->contab[r.i]);
+   if (r.t == RXCON) {
+      IRCon *con = &sv->contab[r.i];
+      if (con->cls == KF80)
+         return mkflt80con(*(float80 *)&sv->contab[con->f80i]);
+      return newxcon(con);
+   }
    assert(r.t != RADDR);
    assert(r.t != RSTACK);
    return r;

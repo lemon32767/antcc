@@ -17,10 +17,15 @@ static inline uint
 bclz(uint N, u64int x) {
    if (N < 64) x &= ((1ULL<<N) - 1);
    if (!x) return N;
+#if HAS_BUILTIN(clzll)
+   return __builtin_clzll(x) - (64 - N);
+#else
    uint n = 0;
    while ((x >> (N-1 - n) & 1) == 0) ++n;
    return n;
+#endif
 }
+
 static inline uint
 bclrsb(uint N, s64int x) {
    if (N < 64) x = (s64int)((u64int)x << (64-N)) >> (64-N);

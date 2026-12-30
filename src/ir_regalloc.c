@@ -70,13 +70,15 @@ typedef struct RegAlloc {
    int stktop4, /* next free 4-byte spill slot */
        stktop8; /* ditto for 8-byte slot, in 4-byte units */
    bool debug;
+   regset physregusage;
 } RegAlloc;
 
 static const int _cls2regfilei[] = {
-   [KI32] = 1, [KI64] = 1, [KPTR] = 1,
-   [KF32] = 2, [KF64] = 2
+   [KI32]=1, [KI64]=1, [KPTR]=1,
+   [KF32]=2, [KF64]=2,
+   [KF80]=3,
 };
-static const int regfile2cls[] = {KPTR, KF64};
+static const int regfile2cls[] = {KPTR, KF64, KF80};
 #define cls2regfilei(x) (_cls2regfilei[x]-1)
 static inline const MCRegFile *
 cls2regfile(enum irclass k) {
@@ -124,14 +126,7 @@ emitmove(Function *fn, enum irclass k, Alloc dst, Alloc src, Block *blk, int cur
       return;
    }
    if (src.t == ASTACK) {
-      switch (mv.cls = k) {
-      default: assert(0);
-      case KI32: mv.op = Oloads32; break;
-      case KI64: mv.op = Oloadi64; break;
-      case KPTR: mv.op = targ_64bit ? Oloadi64 : Oloads32; break;
-      case KF32: mv.op = Oloadf32; break;
-      case KF64: mv.op = Oloadf64; break;
-      }
+      mv.op = cls2load[mv.cls = k];
       if (dst.t == AREG)
          reg = dst.a;
       else
@@ -193,16 +188,8 @@ pmrec(PMState *pms, int i, Block *blk, int curi, enum irclass *kwide) {
                (Instr){Oswap, k, .f=INSKEEP,
                         .l = mkref(RREG, reg.a), .r = mkref(RREG, regtmp.a)});
          emitmove(pms->fn, k, stk, regtmp, blk, curi++);
-      } else { /* stack-stack.. */
-         /* FIXME using scratch gpr and fpr for this is hackish */
-         assert(pm->src.t == ASTACK && pm->dst.t == ASTACK);
-         assert(mctarg->nrf >= 2);
-         int r1 = mctarg->rf[0].scratch, r2 = mctarg->rf[1].scratch;
-         enum irclass k1 = siz2intcls[cls2siz[k]], k2 = KF32 + (cls2siz[k] == 8);
-         emitmove(pms->fn, k1, areg(r1), pm->src, blk, curi++);
-         emitmove(pms->fn, k2, areg(r2), pm->dst, blk, curi++);
-         emitmove(pms->fn, k1, pm->dst, areg(r1), blk, curi++);
-         emitmove(pms->fn, k2, pm->src, areg(r2), blk, curi++);
+      } else { /* stack<>stack.. should be unreachable because stack slots aren't reused */
+         assert(!"stack<>stack swap!?");
       }
       break;
    case PMTOMOVE:
@@ -805,7 +792,6 @@ static void
 linearscan(RegAlloc *ra) {
    if (!ra->intercount) return;
 
-   /* sort intervals */
    Interval *unhandled = sortintervals(ra->inters, ra->intercount);
 
    /* LINEAR SCAN */
@@ -965,17 +951,22 @@ static Alloc
 allocstk(RegAlloc *ra, enum irclass k) {
    int s;
    assert(ra->stktop8 < (1<<ALLOCSLOTBITS) && "stack frame too big");
-   if (cls2siz[k] == 8) {
+   switch (cls2siz[k]) { default: assert(!"ksiz");
+   case 16:
+      { Alloc a = allocstk(ra, KI64); allocstk(ra, KI64); return a; }
+   case 8:
       s = ra->stktop8;
       if (ra->stktop4 == s)
          ra->stktop4 += 2;
       ra->stktop8 += 2;
-   } else {
+      break;
+   case 4:
       s = ra->stktop4;
       if (ra->stktop4 == ra->stktop8)
          ra->stktop4 += 1, ra->stktop8 += 2;
       else
          ra->stktop4 = ra->stktop8;
+      break;
    }
    return astack(s);
 }
@@ -1101,11 +1092,11 @@ canusememoper(Instr *ins, Ref *r) {
 }
 
 static bool
-cantco(Function *fn, Block *blk, Instr *ins) {
+cantco(RegAlloc *ra, Block *blk, Instr *ins) {
    IRCall *call = &calltab.p[ins->r.i];
    /* the caller fn no stack usage requirement is due to local stack frame (allocas) that
     * can be used by the callee.. basically need escape analysis for that */
-   return fn->stksiz == 0 && call->argstksiz == 0;
+   return (ra->fn->stksiz+ra->stktop4+ra->stktop8) == 0 && call->argstksiz == 0;
 }
 
 /* replace temps with physical regs, add loads & stores for spilled temps */
@@ -1193,6 +1184,7 @@ devirt(RegAlloc *ra, Block *blk) {
                      emitmove(fn, regfile2cls[reg2regfile(reg)], spillsave[nspill-1], areg(reg), blk, curi++);
                   }
                }
+               ra->physregusage |= BIT(reg);
                ld.reg = reg+1;
                ld.op = cls2load[ld.cls];
                ld.l = stkslotref(fn, alloc->a*4);
@@ -1254,6 +1246,14 @@ devirt(RegAlloc *ra, Block *blk) {
             }
          }
       }
+      if (ins->reg) ra->physregusage |= BIT(ins->reg-1);
+      else if (ins->op == Oswap) {
+         assert(ins->l.t == RREG && ins->r.t == RREG);
+         ra->physregusage |= BIT(ins->l.i) | BIT(ins->r.i);
+      } else if (ins->op == Omove) {
+         assert(ins->l.t == RREG);
+         ra->physregusage |= BIT(ins->l.i);
+      }
       if (!ins->reg && insrescls(*ins) && ins->op != Omove && !(ins->f&INSKEEP) && !oisstore(ins->op)) {
          /* dead */
       Nop:
@@ -1280,13 +1280,19 @@ devirt(RegAlloc *ra, Block *blk) {
          ins->reg = cls2regfile(ins->cls)->scratch + 1;
       }
    }
+   if (blk->jmp.t == Jret) {
+      for (Ref *a = blk->jmp.arg, *aend = a + fn->nabiret; a != aend; ++a) {
+         if (a->t == RTMP && instrtab[a->i].reg)
+            *a = mkref(RREG, instrtab[a->i].reg-1);
+      }
+   }
    if (allnops) vfree(&blk->ins);
    else if (lastins && lastins->op == Ocall && blk->jmp.t == Jret) {
       /* tail call optimization can be done whenever there are no instructions
        * between the call and the ret (tail position). this implies the return
        * types are compatible on a low-level, as otherwise at least moves would
        * exist. */
-      if (cantco(fn, blk, lastins)) {
+      if (cantco(ra, blk, lastins)) {
          blk->jmp.t = Jtailcall;
          Ref *callee = &blk->jmp.arg[0];
          *callee = lastins->l;
@@ -1400,7 +1406,9 @@ fini(RegAlloc *ra) {
    if (anyspill)
       memset(&spillcache, -1, sizeof spillcache);
 
+   DEF_SVEC(Block *, 40, delpreds);
    do {
+      delpreds.n = 0;
       blk->id = id++;
       bool allnops = devirt(ra, blk);
       if (!allnops && anyspill)
@@ -1427,6 +1435,7 @@ fini(RegAlloc *ra) {
                assert(p->s1 == blk);
                p->jmp.t = blk->jmp.t;
                p->s1 = NULL;
+               vpush(&delpreds, p);
             } else if (blk->s1 && blk->s1 != blk) {
                /* simplify:
                 *
@@ -1448,9 +1457,12 @@ fini(RegAlloc *ra) {
                   }
                }
                addpred(next, p);
+               vpush(&delpreds, p);
             }
          NextPred:;
          }
+         for (int i = 0; i < delpreds.n; ++i)
+            delpred(blk, delpreds.p[i]);
          if (delet) {
             freeblk(fn, blk);
             --id;
@@ -1459,6 +1471,7 @@ fini(RegAlloc *ra) {
          vfree(&blk->ins);
       }
    } while ((blk = blk->lnext) != fn->entry);
+   vfree(&delpreds);
    fn->prop &=~ (FNDOM|FNLOOP);
 }
 
@@ -1519,6 +1532,7 @@ regalloc(Function *fn) {
 
    /* devirtualize & final cleanup */
    fini(&ra);
+   fn->regusage |= ra.physregusage;
    fn->stksiz += ra.stktop8*4;
    if (fn->stksiz > 1<<24) error(NULL, "'%s' stack frame too big", fn->name);
 

@@ -29,7 +29,7 @@ typedef struct Oper {
    uchar seg; /* OMEM, OSYM */
 } Oper;
 #define mkoper(t, ...) ((Oper){(t), __VA_ARGS__})
-#define reg2oper(R) (assert((uint)(R) <= XMM15), mkoper(OREG, .reg = (R)))
+#define reg2oper(R) (assert((uint)(R) <= FP7), mkoper(OREG, .reg = (R)))
 
 static Oper mkmemoper(Ref);
 
@@ -225,6 +225,9 @@ enum operpat {
    PRCX,
    PGPR,
    PFPR,
+   PFST0, /* st(0) */
+   PFST, /* st(i) */
+   P0, /* imm = 0 */
    P1, /* imm = 1 */
    PN1, /* imm = -1 */
    PI8,
@@ -258,7 +261,7 @@ enum operenc {
 #define hasmemoper(enc) in_range((enc), EN_M, EN_MI32)
 typedef struct EncDesc {
    uchar psiz; /* subset of {1,2,4,8} */
-   uchar ptd, pts; /* bitsets of enum operpat */
+   uchar ptd, pts; /* enum operpat */
    uchar nopc; /* countof opc */
    const char opc[8]; /* opcode bytes */
    uchar operenc; /* enum operenc */
@@ -275,7 +278,10 @@ opermatch(enum operpat pat, Oper oper) {
    case PRAX: return oper.t == OREG && oper.reg == RAX;
    case PRCX: return oper.t == OREG && oper.reg == RCX;
    case PGPR: return oper.t == OREG && oper.reg <= R15;
-   case PFPR: return oper.t == OREG && oper.reg >= XMM0;
+   case PFPR: return oper.t == OREG && in_range(oper.reg, XMM0, XMM15);
+   case PFST0: return oper.t == OREG && oper.reg == FP0;
+   case PFST:  return oper.t == OREG && oper.reg >= FP0;
+   case P0:   return oper.t == OIMM && oper.imm == 0;
    case P1:   return oper.t == OIMM && oper.imm == 1;
    case PN1:  return oper.t == OIMM && oper.imm == -1;
    case PI8:  return oper.t == OIMM && (schar)oper.imm == oper.imm;
@@ -461,10 +467,11 @@ encode(uchar **pcode, const EncDesc *tab, int ntab, enum irclass k, Oper dst, Op
          B(src.imm);
       break;
    case EN_O: case EN_OI:
-      rex |= (dst.reg >> 3) << 0; /* REX.B */
+      reg = en->ptd == PFST0 ? src.reg : dst.reg;
+      rex |= (reg>>3&1) << 0; /* REX.B */
       if (rex) B(0x40 | rex);
       D(opc, nopc - 1);
-      B(opc[nopc-1] + (dst.reg & 7));
+      B(opc[nopc-1] + (reg & 7));
       if (en->operenc == EN_OI) I32(src.imm);
       break;
    case EN_I8:
@@ -594,6 +601,7 @@ DEFINSTR2(Xxchg,
    {4|8, PGPR, PGPR, O("\x87"), EN_RR}, /* XCHG r32/64, r32/64 */
    {4|8, PGPR, PMEM, O("\x87"), EN_RM}, /* XCHG r32/64, m32/64 */
    {4|8, PMEM, PGPR, O("\x87"), EN_MR}, /* XCHG r32/64, m32/64 */
+   {-1, PFST0, PFST, O("\xD9\xC8"), EN_O}, /* FXCH st(i) */
 )
 DEFINSTR2(Xlea,
    {4|8, PGPR, PMEM, O("\x8D"), EN_RM}, /* LEA r32/64,m32/64 */
@@ -613,6 +621,8 @@ DEFINSTR2(Xaddf,
    {8, PFPR, PFPR, O("\xF2\x0F\x58"), EN_RR}, /* ADDSD xmm, xmm */
    {4, PFPR, PMEM, O("\xF3\x0F\x58"), EN_RM}, /* ADDSS xmm, m32 */
    {8, PFPR, PMEM, O("\xF2\x0F\x58"), EN_RM}, /* ADDSD xmm, m64 */
+   {16, PFST0, PFST, O("\xD8\xC0"), EN_O}, /* FADD st(0), st(i) */
+   {16, PFST, PFST0, O("\xDC\xC0"), EN_O}, /* FADD st(i), st(0) */
 )
 DEFINSTR2M(Xaddm,
    {4|8, PMEM, PGPR, O("\x01"), EN_MR},   /* ADD mem, reg */
@@ -638,6 +648,8 @@ DEFINSTR2(Xsubf,
    {8, PFPR, PFPR, O("\xF2\x0F\x5C"), EN_RR}, /* SUBSD xmm, xmm */
    {4, PFPR, PMEM, O("\xF3\x0F\x5C"), EN_RM}, /* SUBSS xmm, m32 */
    {8, PFPR, PMEM, O("\xF2\x0F\x5C"), EN_RM}, /* SUBSD xmm, m64 */
+   {16, PFST0, PFST, O("\xD8\xE0"), EN_O}, /* FSUB st(0), st(i) */
+   {16, PFST, PFST0, O("\xDC\xE8"), EN_O}, /* FSUB st(i), st(0) */
 )
 DEFINSTR2M(Xsubm,
    {4|8, PMEM, PGPR, O("\x29"), EN_MR},           /* SUB mem, reg */
@@ -654,12 +666,16 @@ DEFINSTR2(Xmulf,
    {8, PFPR, PFPR, O("\xF2\x0F\x59"), EN_RR}, /* MULSD xmm, xmm */
    {4, PFPR, PMEM, O("\xF3\x0F\x59"), EN_RM}, /* MULSS xmm, m32 */
    {8, PFPR, PMEM, O("\xF2\x0F\x59"), EN_RM}, /* MULSD xmm, m64 */
+   {16, PFST0, PFST, O("\xD8\xC8"), EN_O}, /* FMUL st(0), st(i) */
+   {16, PFST, PFST0, O("\xDC\xC8"), EN_O}, /* FMUL st(i), st(0) */
 )
 DEFINSTR2(Xdivf,
    {4, PFPR, PFPR, O("\xF3\x0F\x5E"), EN_RR}, /* DIVSS xmm, xmm */
    {8, PFPR, PFPR, O("\xF2\x0F\x5E"), EN_RR}, /* DIVSD xmm, xmm */
    {4, PFPR, PMEM, O("\xF3\x0F\x5E"), EN_RM}, /* DIVSS xmm, m32 */
    {8, PFPR, PMEM, O("\xF2\x0F\x5E"), EN_RM}, /* DIVSD xmm, m64 */
+   {16, PFST0, PFST, O("\xD8\xF0"), EN_O}, /* FDIV st(0), st(i) */
+   {16, PFST, PFST0, O("\xDC\xF8"), EN_O}, /* FDIV st(i), st(0) */
 )
 DEFINSTR2(Xand,
    {4|8, PGPR, PGPR, O("\x23"), EN_RR},           /* AND r32/64, r32/64 */
@@ -791,7 +807,8 @@ DEFINSTR2(Xcvttsd2si,
    {-1,  PGPR, PMEM, O("\xF2\x0F\x2C"), EN_RM}, /* CVTTSD2SI r32/64, m32 */
 )
 DEFINSTR1(Xneg,
-   {4|8, PGPR, 0, O("\xF7"), EN_R, .ext=3} /* NEG r32/64 */
+   {4|8, PGPR, 0, O("\xF7"), EN_R, .ext=3}, /* NEG r32/64 */
+   {16, PFST0, 0, O("\xD9\xE0"), EN_O}, /* FCHS st(0) */
 )
 DEFINSTR1M(Xnegm,
    {4|8, PMEM, 0, O("\xF7"), EN_M, .ext=3},     /* NEG m32/64 */
@@ -837,6 +854,7 @@ DEFINSTR2(Xcmp,
    {4  , PFPR, PMEM, O("\x0F\x2E"), EN_RM},       /* UCOMISS xmm, m32 */
    {  8, PFPR, PFPR, O("\x66\x0F\x2E"), EN_RR},   /* UCOMISD xmm, xmm */
    {  8, PFPR, PMEM, O("\x66\x0F\x2E"), EN_RM},   /* UCOMISD xmm, m64 */
+   { 16, PFST0,PFST, O("\xDB\xE8"), EN_O},        /* FUCOMI st,st(i) */
 )
 DEFINSTR2(Xtest,
    {4|8, PRAX, PU8,  O("\xA8"), EN_I8, .norexw=1},  /* TEST AL, imm8 */
@@ -887,6 +905,30 @@ DEFINSTR2(Xpopcnt,
    {4|8, PGPR, PGPR, O("\xF3\x0F\xB8"), EN_RR}, /* POPCNT r32/64,r32/64 */
    {4|8, PGPR, PMEM, O("\xF3\x0F\xB8"), EN_RM}, /* POPCNT r32/64,m32/64 */
 )
+/* x87 stuff */
+DEFINSTR1(Xfld,
+   {-1, PFST, 0, O("\xD9\xC0"), EN_O},     /* FLD  st(i) */
+   {-1, P0,   0, O("\xD9\xEE"), EN_O},     /* FLDZ st(i) */
+   {16, PMEM, 0, O("\xDB"), EN_M, .ext=5}, /* FLD m80fp */
+   { 8, PMEM, 0, O("\xDD"), EN_M, .ext=0,.norexw=1}, /* FLD m64fp */
+   { 4, PMEM, 0, O("\xD9"), EN_M, .ext=0}, /* FLD m32fp */
+)
+DEFINSTR1(Xfild,
+   {4, PMEM, 0, O("\xDB"), EN_M, .ext=0}, /* FILD m32int */
+   {8, PMEM, 0, O("\xDF"), EN_M, .ext=5, .norexw=1}, /* FILD m64int */
+)
+DEFINSTR1(Xfstp,
+   {16, PMEM, 0, O("\xDB"), EN_M, .ext=7}, /* FSTP m80fp */
+   { 8, PMEM, 0, O("\xDD"), EN_M, .ext=3}, /* FSTP m64fp */
+   { 4, PMEM, 0, O("\xD9"), EN_M, .ext=3}, /* FSTP m32fp */
+   {-1, PFST, 0, O("\xDD\xD8"), EN_O},     /* FSTP st(i) */
+)
+DEFINSTR1(Xfistp,
+   {4, PMEM, 0, O("\xDB"), EN_M, .ext=3}, /* FISTP m32int */
+   {8, PMEM, 0, O("\xDF"), EN_M, .ext=7,.norexw=1}, /* FISTP m64int */
+)
+DEFINSTR1(Xfnstcw, {-1, PMEM, 0, O("\xD9"), EN_M, .ext=7}) /* FNSTCW m2byte */
+DEFINSTR1(Xfldcw,  {-1, PMEM, 0, O("\xD9"), EN_M, .ext=5}) /* FLDCW  m2byte */
 
 #undef O
 
@@ -1173,6 +1215,7 @@ emitinstr(uchar **pcode, Function *fn, Block *blk, int curi, Instr *ins) {
       src = mkimmregoper(ins->r);
       X(pcode, cls, mkmemoper(ins->l), src);
       break;
+   case O_fstp: (kisint(ins->cls) ? Xfistp : Xfstp)(pcode, cls, ref2oper(ins->l)); break;
    case Oexts8:  src = mkregoper(ins->l); goto Movsxb;
    case Oextu8:  src = mkregoper(ins->l); goto Movzxb;
    case Oexts16: src = mkregoper(ins->l); goto Movsxw;
@@ -1187,8 +1230,11 @@ emitinstr(uchar **pcode, Function *fn, Block *blk, int curi, Instr *ins) {
    case Oloadu32: src = mkmemoper(ins->l); Movzxl: Xmov(pcode, KI32, reg2oper(ins->reg-1), src); break;
    case Oloadf32: case Oloadf64: Xmov(pcode, cls, reg2oper(ins->reg-1), mkmemoper(ins->l)); break;
    case Oloadi64: Xmov(pcode, KI64, reg2oper(ins->reg-1), mkmemoper(ins->l)); break;
-   case Ocvtf32f64: X = Xcvtss2sd; goto FloatsCvt;
-   case Ocvtf64f32: X = Xcvtsd2ss; goto FloatsCvt;
+   case O_fld: (kisint(cls) ? Xfild : Xfld)(pcode, cls, ref2oper(ins->l)); break;
+   case O_fnstcw: Xfnstcw(pcode, KMI16, ref2oper(ins->l)); break;
+   case O_fldcw:  Xfldcw(pcode,  KMI16, ref2oper(ins->l)); break;
+   case Ocvtf32f: X = Xcvtss2sd; goto FloatsCvt;
+   case Ocvtf64f: X = Xcvtsd2ss; goto FloatsCvt;
    case Ocvtf32s: X = Xcvttss2si; goto FloatsCvt;
    case Ocvtf64s: X = Xcvttsd2si; goto FloatsCvt;
    case Ocvts32f: X = cls == KF32 ? Xcvtsi2ss : Xcvtsi2sd; cls = KI32; goto FloatsCvt;
@@ -1317,7 +1363,7 @@ emitinstr(uchar **pcode, Function *fn, Block *blk, int curi, Instr *ins) {
                 assert(mkregoper(ins->l).reg == RAX);
                 Xidiv(pcode, cls, mkdatregoper(ins->r));
                 break;
-      case KF32: case KF64:
+      case KF32: case KF64: case KF80:
                 Xdivf(pcode, cls, reg2oper(ins->reg-1), mkdatregoper(ins->r));
                 break;
       }
@@ -1381,7 +1427,7 @@ emitinstr(uchar **pcode, Function *fn, Block *blk, int curi, Instr *ins) {
       }
       break;
    case Oswap:
-      if (kisint(cls))
+      if (kisint(cls) || cls == KF80)
          Xxchg(pcode, cls, ref2oper(ins->l), mkregoper(ins->r));
       else {
          Oper l = mkregoper(ins->l), r = mkregoper(ins->r);
@@ -1605,13 +1651,344 @@ emitbin(Function *fn, uchar **pcode) {
    objdeffunc(fn->name, fn->symflags, fnstart - objtextbase(), *pcode - fnstart);
 }
 
+static void x87stackify(Function *);
+
 void
 x86_64_emit(Function *fn) {
-   fn->stksiz = alignup(fn->stksiz, 8);
+   fn->stksiz = alignup(fn->stksiz, 16);
+   if (fn->regusage & (0xFFull << FP0)) {
+      x87stackify(fn);
+      if (dumpafter(&fn->name->c, "x87stackify")) {
+         bfmt(ccopt.dbg.out, "<< After x87stackify >>\n");
+         irdump(fn);
+      }
+   }
    if (fn->stksiz > 1<<24) error(NULL, "'%s' stack frame too big", fn->name);
    uchar *code = objtextinit();
    emitbin(fn, &code);
    objtextfini(code);
+}
+
+/** x87 stackifer **/
+/* allocate fpu pseudo regs to physical stack slots and use the explicit
+ * stackful instructions. currently, makes no attempt to resolve conflicting
+ * mappings at control-flow edges, spills when fpu state cannot be trivially
+ * forwarded */
+
+typedef struct {
+   int spill0, nspill;
+   uchar stk[8], *top, n;
+   uchar spilled;
+} FPSt;
+
+/*
+static void
+fppri(FPSt *fpu) {
+   pfmt("[");
+   for (int i = 0; i < fpu->n; ++i)
+      pfmt("%sf%d", i>0?", ":"", fpu->top[i]);
+   pfmt("]\n");
+}
+*/
+
+static int
+islive(FPSt *fpu, int f) {
+   assert((uint)f < 8);
+   for (int i = 0; i < fpu->n; ++i)
+      if (fpu->top[i] == f) return 1;
+   return -(fpu->spilled>>f&1);
+}
+#define stR(i) mkref(RREG, FP0+(i))
+static void
+fxch(Function *fn, Block *blk, int *curi, FPSt *fpu, int f, int k) {
+   assert((uint)f < 8 && (uint)k < 8);
+    /* fxch st(0), st(k) */
+   insertinstr(blk, (*curi)++, mkinstr2(Oswap, KF80, stR(0), stR(k)));
+   fpu->top[k] = *fpu->top;
+   *fpu->top = f;
+}
+
+static void
+fkill(Function *fn, Block *blk, int *curi, FPSt *fpu, int f) {
+   assert((uint)f < 8);
+   for (int i = 0; i < fpu->n; ++i) {
+      if (fpu->top[i] == f) {
+         if (i > 0) fxch(fn, blk, curi, fpu, f, i);
+         /* fstp st(0) (pop) */
+         insertinstr(blk, (*curi)++, mkinstr1(O_fstp, KF80, stR(0)));
+         ++fpu->top, --fpu->n;
+         break;
+      }
+   }
+   fpu->spilled &= ~(1<<f);
+}
+
+static void
+fkillexcept(Function *fn, Block *blk, int *curi, FPSt *fpu, int xf1, int xf2) {
+   assert((uint)xf1 < 8 && (uint)xf2 < 8);
+   for (int i = 0; i < fpu->n; ++i) {
+      if (fpu->top[i] == xf1 || fpu->top[i] == xf2) continue;
+
+      if (i > 0) fxch(fn, blk, curi, fpu, fpu->top[i], i);
+      /* fstp st(0) (pop) */
+      insertinstr(blk, (*curi)++, mkinstr1(O_fstp, KF80, stR(0)));
+      ++fpu->top, --fpu->n, --i;
+   }
+}
+
+static void
+fpush(Function *fn, Block *blk, int *curi, FPSt *fpu, int dst, int src) {
+   assert((uint)src < 8 && (uint)dst < 8 && fpu->n < 8);
+   for (int i = 0; i < fpu->n; ++i) {
+      if (fpu->top[i] == src) { /* fld st(i) */
+         insertinstr(blk, (*curi)++, mkinstr1(O_fld, KF80, stR(i)));
+         goto Done;
+      }
+   }
+   assert(fpu->spilled>>src&1);
+   /* fld TBYTE PTR [rsp + spill(src)] */
+   insertinstr(blk, (*curi)++, mkinstr1(O_fld, KF80, mkref(RSTACK, fpu->spill0+src*16)));
+Done:
+   *--fpu->top = dst, ++fpu->n;
+}
+
+static void
+bringtotop(Function *fn, Block *blk, int *curi, FPSt *fpu, int f) {
+   assert((uint)f < 8);
+   if (fpu->n && *fpu->top == f) return;
+   for (int i = 1; i < fpu->n; ++i) {
+      if (fpu->top[i] == f) {
+         fxch(fn, blk, curi, fpu, f, i);
+         return;
+      }
+   }
+   assert(fpu->n < 8 && fpu->spilled>>f&1);
+   /* fld TBYTE PTR [rsp + spill(f)] */
+   insertinstr(blk, (*curi)++, mkinstr1(O_fld, KF80, mkref(RSTACK, fpu->spill0+f*16)));
+   *--fpu->top = f, ++fpu->n;
+}
+
+static int
+reg2stk(Function *fn, Block *blk, int *curi, FPSt *fpu, int f, bool checknospill) {
+   assert((uint)f < 8);
+   for (int i = 0; i < fpu->n; ++i)
+      if (fpu->top[i] == f) return i;
+   assert(!checknospill);
+   assert(fpu->n < 8 && fpu->spilled>>f&1);
+   /* fld TBYTE PTR [rsp + spill(f)] */
+   insertinstr(blk, (*curi)++, mkinstr1(O_fld, KF80, mkref(RSTACK, fpu->spill0+f*16)));
+   *--fpu->top = f, ++fpu->n;
+   return 0;
+}
+
+static void
+spill(Function *fn, Block *blk, int *curi, FPSt *fpu) {
+   for (int i = 0; i < fpu->n; ++i) {
+      int f = fpu->top[i];
+      /* fstp TBYTE PTR [rsp + spill(f)] */
+      insertinstr(blk, (*curi)++, mkinstr1(O_fstp, KF80, mkref(RSTACK, fpu->spill0+f*16)));
+      fpu->spilled |= 1<<f;
+      if (fpu->nspill < f+1) fpu->nspill = f+1;
+   }
+   fpu->top = fpu->stk+8, fpu->n = 0;
+}
+
+typedef struct {
+   Arena **arena;
+   struct bqn { struct bqn *next; Block *blk; FPSt fpu; } *head, **tail, *freelist;
+} BQueue;
+static void
+benqueue(BQueue *q, Block *blk, FPSt fpu) {
+   if (wasvisited(blk)) return;
+   markvisited(blk);
+   struct bqn *n;
+   if (q->freelist) n = q->freelist, q->freelist = q->freelist->next;
+   else n = anew(q->arena, struct bqn);
+   n->next = NULL;
+   n->blk = blk, n->fpu = fpu;
+   if (q->tail) *q->tail = n;
+   else q->head = n;
+   q->tail = &n->next;
+}
+static Block *
+bdequeue(BQueue *q, FPSt *fpu) {
+   struct bqn *hd = q->head;
+   if (!hd) return NULL;
+   Block *b = hd->blk;
+   *fpu = hd->fpu;
+   q->head = hd->next;
+   if (q->tail == &hd->next) q->tail = NULL;
+   hd->next = q->freelist, q->freelist = hd;
+   return b;
+}
+
+static void
+x87stackify(Function *fn) {
+   FPSt fpu[] = {{.spill0 = fn->stksiz}};
+   int nspill = 0;
+   fpu->top = fpu->stk+8;
+   startbbvisit();
+   BQueue queue = {fn->passarena};
+   benqueue(&queue, fn->entry, *fpu);
+   for (Block *blk; (blk = bdequeue(&queue, fpu));) {
+      int i, t;
+      for (i = 0; i < blk->ins.n; ++i) {
+         Instr *ins = &instrtab[t = blk->ins.p[i]];
+         if (ins->cls != KF80 && !oisstore(ins->op) && ins->op != Ocall) continue;
+         int dst = ins->reg-1-FP0, src1 = ins->l.i-FP0, src2 = ins->r.i-FP0;
+         //pfmt("after %s ", opnames[ins->op]);
+         switch (ins->op) {
+         default: if (!oisstore(ins->op)) assert(!"nonfpu op?");
+                  /*fallthru */
+         case Onop: break;
+         case Ocall:
+            /* empty stack before call */
+            while (fpu->n > 0) fkill(fn, blk, &i, fpu, *fpu->top);
+            IRCall *call = &calltab.p[ins->r.i];
+            /* register the returned ABI fpu stack values */
+            if (call->abiret[1].reg == FP1) *--fpu->top = 1, ++fpu->n;
+            if (call->abiret[0].reg == FP0) *--fpu->top = 0, ++fpu->n;
+            break;
+         case Omove:
+            dst = src1, src1 = src2, ins->l.t = RREG;
+            /* fallthru */
+         case Ocopy:
+            fkill(fn, blk, &i, fpu, dst);
+            if (ins->l.bits == ZEROREF.bits) {
+               /* fldz */
+               insertinstr(blk, i++, mkinstr1(O_fld, KF80, ins->l));
+               *--fpu->top = dst, ++fpu->n;
+            } else {
+               assert(ins->l.t == RREG);
+               fpush(fn, blk, &i, fpu, dst, src1);
+            }
+            ins->op = Onop;
+            break;
+         case Oswap:
+            bringtotop(fn, blk, &i, fpu, src1);
+            bringtotop(fn, blk, &i, fpu, src2);
+            /* fxch st(0), st(k) */
+            ins->l = stR(0), ins->r = stR(1);
+            break;
+         case Oneg: assert(ins->l.t == RREG && dst == src1);
+            bringtotop(fn, blk, &i, fpu, src1);
+            ins->reg = (ins->l.i = FP0) + 1;
+            break;
+         case Oloadf32: ins->cls = KF32; goto Load;
+         case Oloadf64: ins->cls = KF64; goto Load;
+         case Oloadu32: case Oloads32: ins->cls = KI32; goto Load;
+         case Oloadi64: ins->cls = KI64; goto Load;
+         case Oloadf80: Load:
+            fkill(fn, blk, &i, fpu, dst);
+            if (ins->l.t == RREG) ins->l = mkaddr((IRAddr){.base = ins->l});
+            ins->op = O_fld, ins->reg = 0;
+            *--fpu->top = dst, ++fpu->n;
+            break;
+         case Ostorei32: case Ostorei64: case Ostoref32: case Ostoref64:
+            if (ins->r.t != RREG || (uint)src2 > 7) break;
+         case Ostoref80:
+            assert(ins->r.t == RREG);
+            if (ins->l.t == RREG) ins->l = mkaddr((IRAddr){.base = ins->l});
+            static const char scls[] = {
+               [Ostorei32-Ostorei32] = KI32, [Ostorei64-Ostorei32] = KI64,
+               [Ostoref32-Ostorei32] = KF32, [Ostoref64-Ostorei32] = KF64,
+               [Ostoref80-Ostorei32] = KF80,
+            };
+            if (!islive(fpu, src2) && ins->op == Ostoref80) {
+               /* might arise from regalloc conservatively saving a secondary scratch reg */
+               *ins = (Instr){Onop};
+               break;
+            }
+            ins->cls = scls[ins->op-Ostorei32];
+            ins->op = O_fstp;
+            if (fpu->n < 8) {
+               int s = reg2stk(fn, blk, &i, fpu, src2, 0);
+               insertinstr(blk, i++, mkinstr1(O_fld, KF80, stR(s)));
+            } else {
+               bringtotop(fn, blk, &i, fpu, src2);
+               if (ins->op == Ostoref80)
+                  insertinstr(blk, ++i, mkinstr1(O_fld, KF80, ins->l));
+               else /* XXX hope this reg isn't live after (or assert fail later) */
+                  ++fpu->top, --fpu->n;
+            }
+            ins->r = NOREF;
+            break;
+         case O_fldcw: case O_fnstcw: break;
+         case Oadd: case Omul: case Osub: case Odiv:
+            assert(dst == src1);
+            /* fallthru */
+         case Oequ: case Oneq: case Olth: case Ogth: case Olte: case Ogte:
+            assert(ins->l.t == RREG);
+            if (ins->r.t == RREG) {
+               int rr = reg2stk(fn, blk, &i, fpu, src2, 0);
+               if (rr == 0 && islive(fpu, src1) == 1) {
+                  if (!oiscmp(ins->op)) {
+                     /* <op> st(i), st(0) */
+                     ins->l = stR(reg2stk(fn, blk, &i, fpu, src1, 1));
+                     ins->r = stR(0);
+                     ins->reg = ins->l.i+1;
+                  } else {
+                     if (in_range(ins->op, Olth, Ogte)) /* flip comparison */
+                        ins->op = Olth + ((ins->op - Olth)^1);
+                     ins->l = stR(0);
+                     ins->r = stR(reg2stk(fn, blk, &i, fpu, src1, 1));
+                  }
+                  break;
+               }
+            }
+            /* <op> st(0), st(i) */
+            bringtotop(fn, blk, &i, fpu, src1);
+            ins->l = stR(0);
+            if (ins->r.t == RREG) ins->r = stR(reg2stk(fn, blk, &i, fpu, src2, 1));
+            if (!oiscmp(ins->op)) ins->reg = FP0+1;
+            break;
+         }
+         //fppri(fpu);
+      }
+      if ((blk->s1 && blk->s1->npred > 1) || (blk->s2 && blk->s2->npred > 1)) {
+         spill(fn, blk, &i, fpu);
+      } else if (blk->jmp.t == Jret) {
+         /* adjust stack to honor ABI */
+         Ref *a = blk->jmp.arg;
+         int nrettop = fn->abiret->reg == FP0 ? fn->nabiret : 0, /* where the stack top must be at ret */
+             nhaveret = !!a[0].bits + !!a[1].bits; /* no. fpu values that this block actually returns */
+         int r0 = a[0].i-FP0, r1 = r0;
+         if (nhaveret > 1) {
+            assert(nhaveret == 2);
+            assert(a[1].t == RREG);
+            r1 = a[1].i-FP0;
+         }
+         //pfmt("at ret should have %d\n", nrettop);
+         if (nhaveret && nrettop) {
+            assert(a[0].t == RREG);
+            fkillexcept(fn, blk, &i, fpu, r0, r1);
+            if (nhaveret > 1) bringtotop(fn, blk, &i, fpu, r1);
+            else if (nrettop > nhaveret) {
+               assert(nrettop == 2 && nhaveret == 1);
+               insertinstr(blk, i++, mkinstr1(O_fld, KF80, ZEROREF));
+               ++fpu->n, *--fpu->top = 255;
+            }
+            bringtotop(fn, blk, &i, fpu, r0);
+            blk->jmp.arg[0].bits = blk->jmp.arg[1].bits = 0;
+            assert(fpu->n == nrettop);
+         } else {
+            while (fpu->n < nrettop) {
+               insertinstr(blk, i++, mkinstr1(O_fld, KF80, ZEROREF));
+               ++fpu->n, *--fpu->top = 255;
+            }
+            while (fpu->n > nrettop) {
+               insertinstr(blk, i++, mkinstr1(O_fstp, KF80, stR(0)));
+               ++fpu->top, --fpu->n;
+            }
+         }
+         assert(!blk->s1);
+      }
+      if (fpu->nspill > nspill) nspill = fpu->nspill;
+      if (blk->s1) benqueue(&queue, blk->s1, *fpu);
+      if (blk->s2) benqueue(&queue, blk->s2, *fpu);
+   }
+
+   fn->stksiz += nspill*16;
 }
 
 /* vim:set ts=3 sw=3 expandtab: */

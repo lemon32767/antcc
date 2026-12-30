@@ -72,7 +72,7 @@ aissep(uchar c) {
 internstr _intern_hashed(const char *, uint, size_t h);
 
 enum typetag
-parsenumlit(u64int *outi, double *outf, const Token *tk, bool ispp) {
+parsenumlit(union numlit *out, const Token *tk, bool ispp) {
    if (tk->t == TKCHRLIT) {
       u64int n = 0;
       if (!tk->wide) {
@@ -84,7 +84,7 @@ parsenumlit(u64int *outi, double *outf, const Token *tk, bool ispp) {
          assert(tk->wide == 2);
          n = tk->ws32[0];
       }
-      if (outi) *outi = n;
+      if (out) out->i = n;
       return TYINT;
    } else if (memchr(tk->s, '.', tk->len)) {
       extern double strtod(const char *, char **);
@@ -97,10 +97,12 @@ parsenumlit(u64int *outi, double *outf, const Token *tk, bool ispp) {
       f = strtod(buf, &s);
       if (s == buf)
          return 0;
-      if (outf) *outf = f;
+      if (out) out->f = f;
       if (!*s) return TYDOUBLE;
       for (char *p = s; *p; ++p) {
          if ((*p |= 0x20) == 'j') *p = 'i';
+         else if (*p == 'l' && targ_ldblbits == 80 && out)
+            out->f80 = strtof80(buf, &s);
       }
       if (s[0] == 'f' && !s[1]) return TYFLOAT;
       else if (s[0] == 'l' && !s[1]) return TYLDOUBLE;
@@ -184,11 +186,11 @@ parsenumlit(u64int *outi, double *outf, const Token *tk, bool ispp) {
       if (ispp) { ty = TYUVLONG; goto Ok; }
 #undef I
       /* too big */
-      if (outi) *outi = n;
+      if (out) out->i = n;
       return 0;
    Ok:
       if (u && issignedt(ty)) ++ty; /* make unsigned */
-      if (outi) *outi = n;
+      if (out) out->i = n;
       if (ispp) {
          if (u) return TYUVLONG;
          else if (n <= max4typ[TYVLONG-TYINT]) return TYVLONG;
@@ -1470,8 +1472,9 @@ expr(Lexer *lx, bool *pu, int prec, bool ignore) {
    enum typetag ty;
    char unops[16];
    int nunop = 0;
-   s64int x, y;
+   s64int x = 0, y;
    bool xu = 0, yu; /* x unsigned?; y unsigned? */
+   union numlit num;
 
 Unary:
    elex(lx, &tk);
@@ -1494,13 +1497,15 @@ Switch:
       break;
    case TKNUMLIT:
    case TKCHRLIT:
-      ty = parsenumlit((u64int *)&x, NULL, &tk, 1);
+      ty = parsenumlit(&num, &tk, 1);
       if (!ty) {
          error(&tk.span, "bad number literal");
          goto Err;
       } else if (isfltt(ty)) {
          error(&tk.span, "float literal in preprocessor expresion");
          goto Err;
+      } else {
+         x = num.i;
       }
       xu = isunsignedt(ty);
       break;
@@ -1950,8 +1955,10 @@ ppline(Lexer *lx, Token *tk0) {
    u64int lineno = 0;
    char *file = NULL;
    if (ntk > 0 && tks[0].t == TKNUMLIT) {
-      if (!parsenumlit(&lineno, NULL, &tks[0], 1) || (lineno == 0 && !ext))
+      union numlit num;
+      if (!isintt(parsenumlit(&num, &tks[0], 1)) || (num.i == 0 && !ext))
          goto BadNum;
+      lineno = num.i;
       if (lineno >= 1<<(32-SPANFILEBITS)) {
          warn(&tks[0].span, "ignoring #line number that is too big");
          lineno = 0;

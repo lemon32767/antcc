@@ -1127,6 +1127,7 @@ static const char h_options[] = {
   "-dafter=_x_,... \tprint IR before/after given passes.\n"
   "                 Passes: abi,mem2reg,lowerintrin,copyopt,optimize,inline,\n"
   "                 * *       loopopt,cselim,simpl,gcm,sinkcond,lowerstack,isel,regalloc,\n"
+  "                 * *       x87stackify,\n"
   "-dp=_x_,... \tequivalent to \"*-dbefore=*_x_*,... -dafter=*_x_*,...*\"\n"
   "-dinliner\n"
   "-dregalloc\n"

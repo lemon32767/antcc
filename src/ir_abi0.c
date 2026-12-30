@@ -72,13 +72,7 @@ copyparam(Function *fn, int *curi, int param, ABIArg abi) {
       enum op ld;
       par.cls = KPTR;
       if (abi.ty.cls == KPTR) abi.ty.cls = siz2intcls[cls2siz[abi.ty.cls]];
-      switch (abi.ty.cls) {
-      default: assert(0);
-      case KI32: ld = Oloads32; break;
-      case KI64: ld = Oloadi64; break;
-      case KF32: ld = Oloadf32; break;
-      case KF64: ld = Oloadf64; break;
-      }
+      ld = cls2load[abi.ty.cls];
       return mkinstr1(ld, abi.ty.cls, insertinstr(fn->entry, (*curi)++, par));
    } else { /* aggregate in stack */
       par.cls = KPTR;
@@ -158,22 +152,14 @@ load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar r2off,
    if (align >= 4) {
       for (int i = 0; i < nabi; ++i) {
          Instr ins = {0};
-         Ref temp;
-         switch (ins.cls = abi[i].ty.cls) {
-         default: assert(0);
-         case KI32: ins.op = Oloadu32; break;
-         case KI64: ins.op = Oloadi64; break;
-         case KF32: ins.op = Oloadf32; break;
-         case KF64: ins.op = Oloadf64; break;
-         }
+         ins.op = cls2load[ins.cls = abi[i].ty.cls];
          if (i == 0)
             ins.l = src;
          else {
             Instr adr = mkinstr2(Oadd, KPTR, src, mkref(RICON, r2off));
             ins.l = insertinstr(blk, (*curi)++, adr);
          }
-         temp = insertinstr(blk, (*curi)++, ins);
-         out[i] = temp;
+         out[i] = insertinstr(blk, (*curi)++, ins);
       }
    } else {
       for (int i = 0; i < nabi; ++i) {
@@ -221,7 +207,7 @@ patcharg(Block *blk, int *icall, IRCall *call,
          if (src.t == RTMP && oisalloca(instrtab[src.i].op)) {
             align = 1 << (instrtab[src.i].op - Oalloca1);
          }
-         assert(align <= 8);
+         if (align > 8) align = 8;
          arg->cls = KPTR;
          arg->r = mkref(RICON, abi->stk);
          for (uint off = 0; off < siz; off += align) {

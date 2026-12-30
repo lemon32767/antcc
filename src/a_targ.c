@@ -5,20 +5,20 @@
 extern struct MCTarg t_x86_64_sysv, t_aarch64_aapcs;
 static const struct Targ {
    struct { enum mcarch arch; uint oss, abis; };
-   struct { uchar longsize, vlongsize, ptrsize, valistsize; };
-   struct { uchar longalign, vlongalign, doublealign, ptralign; };
+   struct { uchar longsize, vlongsize, ptrsize, ldblbits, valistsize; };
+   struct { uchar longalign, vlongalign, doublealign, ldblalign, ptralign; };
    bool charsigned;
    uchar sizetype, ptrdifftype, wchartype;
    const struct MCTarg *mctarg;
 } targs[] = {
-   { {ISx86_64,  -1, -1}, {8,8,8,24}, {8,8,8,8}, 1, TYULONG, TYLONG, TYINT, &t_x86_64_sysv },
-   { {ISaarch64, -1, -1}, {8,8,8,32}, {8,8,8,8}, 0, TYULONG, TYLONG, TYUINT, &t_aarch64_aapcs },
+   { {ISx86_64,  -1, -1}, {8,8,8,80,24}, {8,8,8,16,8}, 1, TYULONG, TYLONG, TYINT, &t_x86_64_sysv },
+   { {ISaarch64, -1, -1}, {8,8,8,64,32}, {8,8,8, 8,8}, 0, TYULONG, TYLONG, TYUINT, &t_aarch64_aapcs },
 };
 
 TargTriple target;
 uchar targ_primsizes[TYPTR+1];
 uchar targ_primalign[TYPTR+1];
-uint targ_valistsize;
+uint targ_valistsize, targ_ldblbits;
 enum typetag targ_sizetype, targ_ptrdifftype, targ_wchartype;
 bool targ_charsigned, targ_bigendian, targ_64bit;
 const struct MCTarg *mctarg;
@@ -156,6 +156,10 @@ putpredefmacros(void) {
    TYPSIZ("WCHAR_T", targ_wchartype);
    TYPSIZ("WINT_T", targ_wchartype);
    TYPSIZ("PTRDIFF_T", targ_ptrdifftype);
+   if (targ_ldblbits == 80)
+      cpp0define("__LDBL_MANT_DIG__", "64");
+   else if (targ_ldblbits == 128)
+      cpp0define("__LDBL_MANT_DIG__", "113");
 
    cpp0define("__ORDER_LITTLE_ENDIAN__", "1234");
    cpp0define("__ORDER_BIG_ENDIAN__", "4321");
@@ -191,17 +195,17 @@ targ_init(const char *starg, const TargTriple *dfault) {
    sizes[TYVOID] = 1; /* for GNU style void pointer arithmetic */
    sizes[TYFLOAT] = 4;
    sizes[TYDOUBLE] = 8;
-   sizes[TYLDOUBLE] = 8;
    memcpy(align, sizes, sizeof targ_primalign);
    sizes[TYULONG] = sizes[TYLONG] = t->longsize;
    sizes[TYUVLONG] = sizes[TYVLONG] = t->vlongsize;
+   sizes[TYLDOUBLE] = t->ldblbits > 64 ? 16 : 8;
    sizes[TYINT128] = sizes[TYUINT128] = 16;
    sizes[TYPTR] = t->ptrsize;
    align[TYULONG] = align[TYLONG] = t->longalign;
    align[TYUVLONG] = align[TYVLONG] = t->vlongalign;
    align[TYINT128] = align[TYUINT128] = t->vlongalign;
    align[TYDOUBLE] = t->doublealign;
-   align[TYLDOUBLE] = t->doublealign;
+   align[TYLDOUBLE] = t->ldblalign;
    align[TYPTR] = t->ptralign;
    sizes[TYCOMPLEXF] = sizes[TYFLOAT]*2;
    sizes[TYCOMPLEX] = sizes[TYDOUBLE]*2;
@@ -210,6 +214,7 @@ targ_init(const char *starg, const TargTriple *dfault) {
    align[TYCOMPLEX] = align[TYDOUBLE];
    align[TYCOMPLEXL] = align[TYLDOUBLE];
    targ_valistsize = t->valistsize;
+   targ_ldblbits = t->ldblbits;
    targ_sizetype = t->sizetype;
    targ_ptrdifftype = t->ptrdifftype;
    targ_wchartype = t->wchartype;

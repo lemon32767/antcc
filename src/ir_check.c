@@ -75,22 +75,65 @@ checki2fcvt(enum irclass from, enum irclass k, Ref r) {
       priclsfail(k, &r, 1);
 }
 
+/* Ocvtf*f */
+static void
+checkf2fcvt(enum irclass from, enum irclass k, Ref r) {
+   if (!kisflt(k) || k == from || !clseqlrefcls(from, r))
+      priclsfail(k, &r, 1);
+}
+
 static void
 checkreg(Ref r) {
    CHECK(r.t == RREG, "expected register (got %r)", r);
 }
 
+static bool
+isx87operand(Ref r) {
+   if (r.t == RREG) {
+      if (mctarg->nrf < 3) return 0;
+      const MCRegFile *rf = &mctarg->rf[2]; /* FP0..FP7 */
+      return (uint)(r.i - rf->r0) < 8;
+   }
+   return r.t == RSTACK || r.t == RADDR || isaddrcon(r, 0);
+}
+
 /* Oload* */
 static void
-checkload(enum irclass retk, enum irclass wantk, Ref oper) {
-   if (wantk == KI32 ? !kisint(retk) : !irclseql0(retk, wantk) || !clseqlrefcls(KPTR, oper))
+checkload(enum op op, enum irclass retk, Ref oper) {
+   bool ok;
+   switch (op) { default: assert(0);
+   case Oloads8: case Oloadu8: case Oloads16: case Oloadu16:
+      ok = kisint(retk);
+      break;
+   case Oloads32: case Oloadu32:
+      ok = kisint(retk) || retk == KF80;
+      break;
+   case Oloadi64: ok = irclseql0(retk, KI64) || retk == KF80; break;
+   case Oloadf32: ok = retk == KF32 || retk == KF80; break;
+   case Oloadf64: ok = retk == KF64 || retk == KF80; break;
+   case Oloadf80: ok = retk == KF80; break;
+   }
+   if (!ok || !clseqlrefcls(KPTR, oper))
       priclsfail(retk, &oper, 1);
 }
 
 /* Ostore* */
+static bool
+storeclseql(enum op op, Ref r) {
+   enum irclass k;
+   switch (op) { default: assert(0);
+   case Ostorei8: case Ostorei16: return clseqlrefcls(KI32, r);
+   case Ostorei32: k = KI32; break;
+   case Ostorei64: k = KI64; break;
+   case Ostoref32: k = KF32; break;
+   case Ostoref64: k = KF64; break;
+   case Ostoref80: k = KF80; break;
+   }
+   return clseqlrefcls(k, r) || clseqlrefcls(KF80, r);
+}
 static void
-checkstore(enum irclass retk, enum irclass wantk, const Ref *oper) {
-   if (retk || !clseqlrefcls(KPTR, oper[0]) || !clseqlrefcls(wantk, oper[1]))
+checkstore(enum irclass retk, enum op op, const Ref *oper) {
+   if (retk || !clseqlrefcls(KPTR, oper[0]) || !storeclseql(op, oper[1]))
       priclsfail(retk, oper, 2);
 }
 
@@ -121,16 +164,12 @@ checkins(Function *fn, const Instr *ins) {
 
    case Ocvtf32s: case Ocvtf32u: checkf2icvt(KF32, k, ins->l); break;
    case Ocvtf64s: case Ocvtf64u: checkf2icvt(KF64, k, ins->l); break;
+   case Ocvtf80s: case Ocvtf80u: checkf2icvt(KF80, k, ins->l); break;
    case Ocvts32f: case Ocvtu32f: checki2fcvt(KI32, k, ins->l); break;
    case Ocvts64f: case Ocvtu64f: checki2fcvt(KI64, k, ins->l); break;
-   case Ocvtf32f64:
-      if (k != KF64 || !clseqlrefcls(KF32, ins->l))
-         priclsfail(k, ins->oper, 1);
-      break;
-   case Ocvtf64f32:
-      if (k != KF32 || !clseqlrefcls(KF64, ins->l))
-         priclsfail(k, ins->oper, 1);
-      break;
+   case Ocvtf32f: checkf2fcvt(KF32, k, ins->l); break;
+   case Ocvtf64f: checkf2fcvt(KF64, k, ins->l); break;
+   case Ocvtf80f: checkf2fcvt(KF80, k, ins->l); break;
 
    case Oneg: case Oadd: case Osub: case Omul: case Odiv:
    case Olth: case Ogth: case Olte: case Ogte: case Oequ: case Oneq:
@@ -173,18 +212,26 @@ checkins(Function *fn, const Instr *ins) {
    case Oloads8: case Oloadu8:
    case Oloads16: case Oloadu16:
    case Oloads32: case Oloadu32:
-      checkload(k, KI32, ins->l);
+   case Oloadi64: case Oloadf32: case Oloadf64: case Oloadf80:
+      checkload(ins->op, k, ins->l);
       break;
-   case Oloadi64: checkload(k, KI64, ins->l); break;
-   case Oloadf32: checkload(k, KF32, ins->l); break;
-   case Oloadf64: checkload(k, KF64, ins->l); break;
 
-   case Ostorei8: case Ostorei16: case Ostorei32:
-      checkstore(k, KI32, ins->oper);
+   case Ostorei8: case Ostorei16: case Ostorei32: case Ostorei64:
+   case Ostoref32: case Ostoref64: case Ostoref80:
+      checkstore(k, ins->op, ins->oper);
       break;
-   case Ostorei64: checkstore(k, KI64, ins->oper); break;
-   case Ostoref32: checkstore(k, KF32, ins->oper); break;
-   case Ostoref64: checkstore(k, KF64, ins->oper); break;
+
+   case O_fld:
+      if (!kisint(k) && !kisflt(k)) priclsfail(k, &ins->l, 1);
+      CHECK(isx87operand(ins->l) || ins->l.bits == ZEROREF.bits, "expected x87 operand (%r)", ins->l);
+      break;
+   case O_fst: case O_fstp:
+      if (!kisint(k) && !kisflt(k)) priclsfail(k, &ins->l, 1);
+      CHECK(isx87operand(ins->l), "expected x87 operand (%r)", ins->l);
+      break;
+   case O_fnstcw: case O_fldcw:
+      CHECK(ins->l.t == RSTACK, "expected stack ref (%r)", ins->l);
+      break;
 
    case Oparam:
       if (fn->abiarg) {

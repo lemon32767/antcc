@@ -2,6 +2,7 @@
 
 #include "antcc.h"
 #include "c_type.h"
+#include "u_float.h"
 
 static inline bool
 joinspan(Span0 *dst, Span0 snd) {
@@ -125,7 +126,8 @@ enum initlexer {
 
 int lex(Lexer *, Token *);
 int lexpeek(Lexer *, Token *);
-enum typetag parsenumlit(u64int *, double *, const Token *, bool ispp);
+union numlit { u64int i; double f; float80 f80; };
+enum typetag parsenumlit(union numlit *, const Token *, bool ispp);
 enum initlexer initlexer(Lexer *, const char **err, const char *file);
 enum initlexer initlexer_buf(Lexer *, const char **err, const char *name, const void *data, uint size);
 void lexerdump(Lexer *, WriteBuf *out);

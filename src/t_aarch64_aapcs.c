@@ -29,6 +29,8 @@ hfa_arr(enum typetag *hfa_t, Type ty) {
 
 static bool
 cls_hfa(enum typetag *hfa_t, const TypeData *td) {
+   if (iscomplext(td->t))
+      return hfa_scalar(hfa_t, td->child);
    assert(isaggt(td->t));
    for (int i = 0; i < td->nmemb; ++i) {
       FieldData *fld = &td->fld[i].f;

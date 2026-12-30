@@ -63,6 +63,36 @@ canfusememop(enum op op, enum irclass k) {
    return kisint(k) && (unsigned)op < countof(tab) && tab[op];
 }
 
+static Ref
+xcon2dat(const IRCon *con, bool deref) {
+   uchar data[16];
+   uint ksiz = cls2siz[con->cls];
+   Type ctype;
+   if (ksiz == 8) {
+      wr64le(data, con->i);
+      ctype = mktype(con->cls == KF64 ? TYDOUBLE : TYVLONG);
+   } else if (con->cls == KF32) {
+      union { float f; int i; } pun = { con->fs };
+      wr32le(data, pun.i);
+      ctype = mktype(TYFLOAT);
+   } else if (con->cls == KF80) {
+      f80enc(data, sizeof data, flt80conval(con));
+      ctype = mktype(TYLDOUBLE);
+   } else assert(0);
+   return mkdatref(NULL, ctype, ksiz, /*align*/ksiz, data, ksiz, deref, /*funclocal*/1);
+}
+
+static bool
+nullfloatp(const IRCon *con) { /* is all-bits-zero float? */
+   if (in_range(con->cls, KF32, KF64)) return con->i == 0;
+   if (con->cls != KF80) return 0;
+   char b[12];
+   f80enc(b, 12, flt80conval(con));
+   for (char *p = b; p != b+12; ++p)
+      if (*p) return 0;
+   return 1;
+}
+
 static void
 fixarg(Ref *r, Instr *ins, Block *blk, int *curi) {
    int sh;
@@ -83,7 +113,7 @@ Begin:
          /* add X, INT32MAX+1 -> sub X, INT32MIN */
          ins->op = Oadd + (op == Oadd);
          *r = mkintcon(KI32, -2147483648);
-      } else if (kisflt(con->cls) && con->i == 0) {
+      } else if (nullfloatp(con)) {
          /* copy of positive float zero -> regular zero, that emit() will turn into xor x,x */
          if (in_range(op, Ocopy, Omove) || op == Ophi)
             *r = ZEROREF;
@@ -91,27 +121,28 @@ Begin:
             *r = inscopy(blk, curi, con->cls, ZEROREF);
       } else if (con->cls >= KI64) {
          /* float immediates & 64bit immediates are loaded from memory */
-         uchar data[8];
-         uint ksiz = cls2siz[con->cls];
-         Type ctype;
+         if (con->cls == KF80) {
+            /* x87 can take f32/f64 mem args in f80 ops */
+            float80 h = flt80conval(con);
+            double d;
+            if (f80equ(h, F80(d = f80tofd(h)))) { /* lossless narrowing? */
+               IRCon cond = *con; cond.cls = KF64, cond.fd = d;
+               *r = insertinstr(blk, (*curi)++, mkinstr1(Oloadf64, KF80, xcon2dat(&cond, 0)));
+            } else {
+               *r = insertinstr(blk, (*curi)++, mkinstr1(Oloadf80, KF80, xcon2dat(con, 0)));
+            }
+            return;
+         }
          /* can't use memory arg in rhs if lhs is memory */
          bool docopy = ins && &ins->l != r && (oisstore(ins->op) || ins->l.t == RADDR || ins->l.t == RSTACK);
          if (con->cls <= KPTR && kisint(cls) && (in_range(op, Ocopy, Omove) || op == Ophi))
             /* in this case we can use movabs */
             return;
          else if (!docopy || kisflt(con->cls)) {
-            if (con->cls != KF32) {
-               wr64le(data, con->i);
-               ctype = mktype(con->cls == KF64 ? TYDOUBLE : TYVLONG);
-            } else {
-               union { float f; int i; } pun = { con->fs };
-               wr32le(data, pun.i);
-               ctype = mktype(TYFLOAT);
-            }
-            *r = mkdatref(NULL, ctype, ksiz, /*align*/ksiz, data, ksiz, /*deref*/1 , /*funclocal*/1);
+            *r = xcon2dat(con, 1);
          }
          if (docopy)
-            *r = inscopy(blk, curi, con->cls, *r);
+               *r = inscopy(blk, curi, con->cls, *r);
       } else if (op != Omove && ins && isaddrcon(*r,0) && r == &ins->r) {
          *r = inscopy(blk, curi, KPTR, *r);
       } else if (in_range(op, Odiv, Ourem) && kisint(ins->cls)) {
@@ -432,7 +463,7 @@ static void
 tryfusememwrite(Block *blk, Instr *store, int *curi) {
    assert(oisstore(store->op));
    Ref ptr = store->l, val = store->r, temp;
-   if (val.t != RTMP) return;
+   if (val.t != RTMP || store->op == Ostoref80) return;
    if (!issingleuse(val.i)) return;
    Instr *oper = NULL, *load = NULL;
    /* look for pattern like
@@ -486,6 +517,43 @@ tryfusememwrite(Block *blk, Instr *store, int *curi) {
    oper->l = mkaddr(p2);
    oper->cls = 0;
    store->op = load->op = Onop;
+}
+
+static int f80scratchslots[3];
+enum f80scratchslot { F80CVTSCRATCH, F80CWSAVE, F80CWSCRATCH };
+static Ref
+f80scratch(Function *fn, enum f80scratchslot i) {
+   if (f80scratchslots[i] == -1) {
+      f80scratchslots[0] = fn->stksiz = alignup(fn->stksiz, 8);
+      f80scratchslots[1] = fn->stksiz + 8;
+      f80scratchslots[2] = fn->stksiz + 10;
+      fn->stksiz += 12;
+   }
+   return mkref(RSTACK, f80scratchslots[i]);
+}
+
+/* save FPU control word, and modify it to set the rounding mode to round to zero */
+static void
+pushfpucw(Function *fn, Block *blk, int *curi) {
+   /* fnstcw WORD PTR [save]
+    * movzx t, WORD PTR [save]
+    * or t, 0x0C00    ; RTZ
+    * mov WORD PTR [cwscratch], t
+    * fldcw WORD PTR [cwscratch]
+    */
+   insertinstr(blk, (*curi)++, mkinstr1(O_fnstcw, 0, f80scratch(fn, F80CWSAVE)));
+   Ref t = insertinstr(blk, (*curi)++, mkinstr1(Oloadu16, KI32, f80scratch(fn, F80CWSAVE)));
+   t = insertinstr(blk, (*curi)++, mkinstr2(Oior, KI32, t, mkintcon(KI32, 0x0C00)));
+   instrtab[t.i].f = INS2ADDR;
+   insertinstr(blk, (*curi)++, mkinstr1(Ostorei16, 0, f80scratch(fn, F80CWSCRATCH), t));
+   insertinstr(blk, (*curi)++, mkinstr1(O_fldcw, 0, f80scratch(fn, F80CWSCRATCH)));
+}
+
+/* restore */
+static void
+popfpucw(Function *fn, Block *blk, int *curi) {
+   /* fldcw WORD PTR [save] */
+   insertinstr(blk, (*curi)++, mkinstr1(O_fldcw, 0, f80scratch(fn, F80CWSAVE)));
 }
 
 static void
@@ -603,7 +671,7 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
          rswap(ins->l, ins->r);
       goto ALU;
    case Oneg:
-      if (kisflt(ins->cls)) {
+      if (in_range(ins->cls, KF32, KF64)) {
          /* flip sign bit with XORPS/D */
          static const u64int sd[2] = {0x8000000000000000,0x8000000000000000};
          static const uint sf[4] = {0x80000000,80000000,0x80000000,80000000};
@@ -631,25 +699,10 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
       break;
    case Oloads8: case Oloadu8: case Oloads16: case Oloadu16:
    case Oloads32: case Oloadu32: case Oloadi64: case Oloadf32: case Oloadf64:
+   case Oloadf80:
       loadstoreaddr(blk, &ins->l, curi);
       break;
-   case Ostoref32: case Ostoref64:
-      if (isfltcon(ins->r)) {
-         /* for storing float constants, use the integer store instrs since they can
-          * have immediate operands */
-         if (concls(ins->r) == KF64) {
-            s64int pun = intconval(ins->r);
-            ins->r = mkintcon(KI64, pun);
-         } else {
-            union { float f; int i; } pun = { contab.p[ins->r.i].fs };
-            ins->r = mkintcon(KI32, pun.i);
-         }
-         ins->op = op = Ostorei32 + (op - Ostoref32);
-      } else if (isnumcon(ins->r)) {
-         ins->op = op = Ostorei32 + (op - Ostoref32);
-      }
-      /* fallthru */
-   case Ostorei8: case Ostorei16: case Ostorei32: case Ostorei64:
+   case Ostorei8: case Ostorei16: case Ostorei32: case Ostorei64: Store:
       loadstoreaddr(blk, &ins->l, curi);
       if (isaddrcon(ins->r,1) || ins->r.t == RADDR || ins->r.t == RSTACK)
          ins->r = insertinstr(blk, (*curi)++, mkinstr1(Ocopy, KPTR, ins->r));
@@ -657,17 +710,44 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
          fixarg(&ins->r, ins, blk, curi);
       tryfusememwrite(blk, ins, curi);
       break;
+   case Ostoref32: case Ostoref64:
+      if (isfltcon(ins->r)) {
+         /* for storing float constants, use the integer store instrs since they can
+          * have immediate operands */
+         switch (concls(ins->r)) {
+         case KF64:
+            ins->r = mkintcon(KI64, intconval(ins->r));
+            break;
+         case KF32:
+            ins->r = mkintcon(KI32, ((union{float f;int i;}){contab.p[ins->r.i].fs}).i);
+            break;
+         default: assert(0);
+         }
+         ins->op = op = Ostorei32 + (op - Ostoref32);
+      } else if (isnumcon(ins->r)) {
+         assert(op != Ostoref80);
+         ins->op = op = Ostorei32 + (op - Ostoref32);
+      }
+      goto Store;
+   case Ostoref80:
+      if (ins->r.bits == ZEROREF.bits) {
+         ins->op = op = Ostorei64;
+         ins->r = ZEROREF;
+         Ref hi = insertinstr(blk, 1+*curi, mkinstr2(Oadd, KPTR, ins->l, mkref(RICON, 8)));
+         insertinstr(blk, 2+*curi, mkinstr2(Ostorei64, 0, hi, ZEROREF));
+      }
+      goto Store;
    case Ocvtu32f:
       fixarg(&ins->l, ins, blk, curi);
       ins->l = insertinstr(blk, (*curi)++, mkinstr1(Oextu32, KI64, ins->l));
-      ins->op = Ocvts64f;
+      ins->op = op = Ocvts64f;
+      if (ins->cls == KF80) goto Cvt2f80;
       break;
    case Ocvtf32u: case Ocvtf64u:
       fixarg(&ins->l, ins, blk, curi);
-      if (ins->cls == KI32) {
-         ins->l = insertinstr(blk, (*curi)++, mkinstr1(ins->op == Ocvtf32u ? Ocvtf32s : Ocvtf64s, KI64, ins->l));
-         ins->op = Oextu32;
-     } else assert(!"nyi flt -> u64");
+      assert(ins->cls == KI32); /* cvt f->u64 should've been lowered already */
+      ins->l = insertinstr(blk, (*curi)++, mkinstr1(ins->op == Ocvtf32u ? Ocvtf32s : Ocvtf64s, KI64, ins->l));
+      ins->op = Oextu32;
       break;
    case Oextu32:
       if (ins->l.t == RTMP && insrescls(instrtab[ins->l.i]) == KI32 && ins->cls == KI32) {
@@ -675,8 +755,18 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
          ins->op = op = Ocopy;
       }
       /* fallthru */
-   case Ocvtf32f64: case Ocvtf64f32: case Ocvtf32s: case Ocvtf64s: case Ocvts32f: case Ocvts64f:
-   case Ocvtu64f:
+   case Ocvtf32f: case Ocvtf64f: case Ocvtf32s: case Ocvtf64s: case Ocvts32f: case Ocvts64f:
+      if (ins->cls == KF80) Cvt2f80: {
+         enum irclass src; switch (op) { default: assert(!"cvtf?");
+         case Ocvtf32f: src = KF32; break;
+         case Ocvtf64f: src = KF64; break;
+         case Ocvts32f: src = KI32; break;
+         case Ocvts64f: src = KI64; break;
+         }
+         insertinstr(blk, (*curi)--, mkinstr2(cls2store[src], 0, f80scratch(fn, F80CVTSCRATCH), ins->l));
+         ins->op = cls2load[src], ins->l = f80scratch(fn, F80CVTSCRATCH);
+         break;
+      }
    case Oexts8: case Oextu8: case Oexts16: case Oextu16: case Oexts32:
       if (isnumcon(ins->l)) {
          Ref it;
@@ -686,6 +776,26 @@ sel(Function *fn, Instr *ins, Block *blk, int *curi) {
          ins->l = it;
          break;
       }
+      fixarg(&ins->l, ins, blk, curi);
+      break;
+   case Ocvtf80u:
+      assert(ins->cls == KI32);
+      /* uext(cvtf80s) and redo isel for cvtf80s */
+      ins->l = insertinstr(blk, (*curi)--, mkinstr1(Ocvtf80s, KI64, ins->l));
+      ins->op = Oextu32;
+      break;
+   case Ocvtf80s:
+      pushfpucw(fn, blk, curi);
+   case Ocvtf80f:
+      insertinstr(blk, (*curi), mkinstr2(cls2store[ins->cls], 0, f80scratch(fn, F80CVTSCRATCH), ins->l));
+      ins->op = cls2load[ins->cls], ins->l = f80scratch(fn, F80CVTSCRATCH);
+      if (op != Ocvtf80f) {
+         int after = *curi + 1;
+         popfpucw(fn, blk, &after);
+      }
+      --*curi;
+      break;
+   case O_fldcw: case O_fnstcw: break;
    case Ocopy:
       fixarg(&ins->l, ins, blk, curi);
       break;
@@ -746,6 +856,20 @@ seljmp(Function *fn, Block *blk) {
    } else if (blk->jmp.t == Jret) {
       if (blk->jmp.arg[0].bits) {
          int curi;
+         if (fn->abiret[0].ty.cls == KF80) {
+            /* for x87, regalloc uses pseudo regs; emit's x87stackifier ensures the ret args
+             * go in st(0), st(1). just ensure it is in any pseudoregister */
+            for (int i = 0; i < fn->nabiret; ++i) {
+               Ref *arg = &blk->jmp.arg[i];
+               if (arg->t != RTMP) {
+                  *arg = insertinstr(blk, blk->ins.n, mkinstr1(Ocopy, KF80, *arg));
+                  curi = blk->ins.n-1;
+                  Instr *ins = &instrtab[arg->i];
+                  fixarg(&ins->l, ins, blk, &curi);
+               }
+            }
+            return;
+         }
          Ref r = mkref(RREG, fn->abiret[0].reg);
          Instr *ins = &instrtab[insertinstr(blk, blk->ins.n, mkinstr2(Omove, fn->abiret[0].ty.cls, r, blk->jmp.arg[0])).i];
          curi = blk->ins.n-1;
@@ -766,6 +890,7 @@ void
 x86_64_isel(Function *fn) {
    Block *blk = fn->entry;
 
+   memset(f80scratchslots, -1, sizeof f80scratchslots);
    FREQUIRE(FNUSE);
    do {
       for (int i = 0; i < blk->phi.n; ++i) {

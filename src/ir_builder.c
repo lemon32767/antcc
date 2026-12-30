@@ -132,19 +132,19 @@ static Ref
 cvtfu64(Function *fn, enum irclass from, Ref x) {
    Block *t, *f, *merge;
    Ref tmp, phiarg[2];
-   /* if (x < 2p63) cvtfXs(x) else (cvtfXs(x - 2p63) | (1<<63)) */
+   /* if (x >= 2p63) cvtfXs(x - 2p63) ^ (1<<63) else cvtfXs(x) */
    Ref max = mkfltcon_np(from, 0x1.0p63);
-   enum op cvt = from == KF32 ? Ocvtf32s : Ocvtf64s;
-   putcondbranch(fn, irbinop(fn, Olth, from, x, max), t = newblk(fn), f = newblk(fn));
+   enum op cvt = from == KF32 ? Ocvtf32s : from == KF64 ? Ocvtf64s : Ocvtf80s;
+   putcondbranch(fn, irbinop(fn, Ogte, from, x, max), t = newblk(fn), f = newblk(fn));
 
    useblk(fn, t);
-   phiarg[0] = irunop(fn, cvt, KI64, x);
+   tmp = irbinop(fn, Osub, from, x, max);
+   tmp = irunop(fn, cvt, KI64, tmp);
+   phiarg[0] = irbinop(fn, Oxor, KI64, tmp, mkintcon(KI64, 1ull<<63));
    putbranch(fn, merge = newblk(fn));
 
    useblk(fn, f);
-   tmp = irbinop(fn, Osub, from, x, max);
-   tmp = irunop(fn, cvt, KI64, tmp);
-   phiarg[1] = irbinop(fn, Oior, KI64, tmp, mkintcon(KI64, 1ull<<63));
+   phiarg[1] = irunop(fn, cvt, KI64, x);
    putbranch(fn, merge);
 
    useblk(fn, merge);
@@ -157,20 +157,29 @@ cvtu64f(Function *fn, enum irclass to, Ref x) {
    Block *t, *f, *merge;
    Ref t1, t2, phiarg[2];
 
-   /* if ((s64)x >= 0) cvts64f(x) else cvts64f((x>>1)|(x&1))*2  */
-
+   /* if ((s64)x >= 0) ... */
    putcondbranch(fn, irbinop(fn, Ogte, KI64, x, ZEROREF), t = newblk(fn), f = newblk(fn));
 
    useblk(fn, t);
+   /*  -> cvts64f(x) */
    phiarg[0] = irunop(fn, Ocvts64f, to, x);
    putbranch(fn, merge = newblk(fn));
 
    useblk(fn, f);
-   t1 = irbinop(fn, Oslr, KI64, x, mkref(RICON, 1));
-   t2 = irbinop(fn, Oand, KI64, x, mkref(RICON, 1));
-   t1 = irbinop(fn, Oior, KI64, t1, t2);
-   t1 = irunop(fn, Ocvts64f, to, t1);
-   phiarg[1] = irbinop(fn, Oadd, to, t1, t1);
+   if (to < KF80) {
+      /* else -> cvts64f((x>>1)|(x&1))*2 */
+      t1 = irbinop(fn, Oslr, KI64, x, mkref(RICON, 1));
+      t2 = irbinop(fn, Oand, KI64, x, mkref(RICON, 1));
+      t1 = irbinop(fn, Oior, KI64, t1, t2);
+      t1 = irunop(fn, Ocvts64f, to, t1);
+      t1 = irbinop(fn, Oadd, to, t1, t1);
+   } else {
+      /* else -> cvts64f(x &~ BIT(63)) + 2.0^63 */
+      t1 = irbinop(fn, Oand, KI64, x, mkintcon(KI64, ~BIT(63)));
+      t1 = irunop(fn, Ocvts64f, to, t1);
+      t1 = irbinop(fn, Oadd, to, t1, mkfltcon_np(KF80, 0x1.0p63));
+   }
+   phiarg[1] = t1;
    putbranch(fn, merge);
 
    useblk(fn, merge);
@@ -193,15 +202,15 @@ irunopf(Function *fn, enum op op, enum irclass k, Ref a, enum insflags fl) {
       if (ins && ins->op == Onot) /* ~(~x) ==> x */
          return ins->l;
       break;
-   case Ocvtf32s: case Ocvtf32f64: case Ocvtf64s:
-   case Ocvtf64f32: case Ocvts32f: case Ocvtu32f:
-   case Ocvts64f:
+   case Ocvtf32s: case Ocvtf32f: case Ocvtf64s:
+   case Ocvtf64f: case Ocvts32f: case Ocvtu32f:
+   case Ocvts64f: case Ocvtf80s: case Ocvtf80f:
       break;
-   case Ocvtf32u: case Ocvtf64u:
+   case Ocvtf32u: case Ocvtf64u: case Ocvtf80u:
       if (target.arch == ISx86_64 && k == KI64 && fn) {
          /* this should probably be handled in a separate "arithmetic-lowering" pass, earlier than isel
           */
-         return cvtfu64(fn, op == Ocvtf32u ? KF32 : KF64, a);
+         return cvtfu64(fn, op == Ocvtf32u ? KF32 : op == Ocvtf64u ? KF64 : KF80, a);
       }
       break;
    case Ocvtu64f:

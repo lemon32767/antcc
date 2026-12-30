@@ -3,15 +3,13 @@
 
 static int classify(uchar cls[2], const TypeData *td, uint off);
 
-static void
+static bool
 clsscalar(uchar cls[2], uint off, Type ty) {
-   if (iscomplex(ty)) {
-      classify(cls, &typedata[complex2struct(ty).dat], off);
-      return;
-   }
+   if (iscomplex(ty)) return classify(cls, &typedata[complex2struct(ty).dat], off);
    enum irclass k = type2cls[scalartypet(ty)];
    uchar *fcls = &cls[off/8];
    if (isflt(ty)) { /* SSE */
+      assert(k != KF80); /* handled in classify */
       if (!*fcls || (*fcls == KF32 && k > *fcls))
          *fcls = k;
    } else { /* INTEGER */
@@ -21,12 +19,15 @@ clsscalar(uchar cls[2], uint off, Type ty) {
    }
    if (off % 8 >= 4 && cls2siz[*fcls] < 8)
       *fcls = kisint(*fcls) ? KI64 : KF64;
+   return 1;
 }
 
 static int
 classifyarr(uchar cls[2], Type ty, uint off) {
    Type chld = typechild(ty);
    uint n = typearrlen(ty), siz = typesize(chld);
+   if (isflt(chld) && siz > 8 && type2cls[scalartypet(chld)] == KF80) /* X87 -> memory */
+      return 0;
    assert(n > 0);
    for (uint i = 0; i < n; ++i) {
       uint offx = off + i * siz;
@@ -37,19 +38,25 @@ classifyarr(uchar cls[2], Type ty, uint off) {
          if (!classifyarr(cls, chld, offx))
             return cls[0] = cls[1] = 0;
       } else {
-         clsscalar(cls, offx, chld);
+         if (!clsscalar(cls, offx, chld))
+            return cls[0] = cls[1] = 0;
       }
    }
    return !!cls[0] + !!cls[1];
 }
-
-/* XXX types with alignment >= 16 */
 
 static int
 classify(uchar cls[2], const TypeData *td, uint off) {
    uint siz = alignup(td->siz, 4);
    if (siz > 16) /* MEMORY */
       return 0;
+   if (iscomplext(td->t)) {
+      if (type2cls[td->child.t] == KF80)
+         return cls[0] = cls[1] = 0;
+      if (!clsscalar(cls, off, td->child) || !clsscalar(cls, off+typesize(td->child), td->child))
+         return cls[0] = cls[1] = 0;
+      goto End;
+   }
    assert(isaggt(td->t));
    for (int i = 0; i < td->nmemb; ++i) {
       FieldData *fld = &td->fld[i].f;
@@ -64,11 +71,25 @@ classify(uchar cls[2], const TypeData *td, uint off) {
          if (isincomplete(fld->t)) continue;
          if (!classifyarr(cls, fld->t, off + fld->off))
             return cls[0] = cls[1] = 0;
+      } else if (isflt(fld->t) && type2cls[scalartypet(fld->t)] == KF80) { /* X87 -> MEMORY */
+         return cls[0] = cls[1] = 0;
       } else {
-         clsscalar(cls, fld->off + off, fld->t);
+         if (!clsscalar(cls, fld->off + off, fld->t))
+            return cls[0] = cls[1] = 0;
       }
    }
+End:
    return !!cls[0] + !!cls[1];
+}
+
+#define MAX(a,b) ((a)>(b)?(a):(b))
+static inline int
+stackargsize(IRType ty) {
+   return ty.isagg ? alignup(typedata[ty.dat].siz, 8) : MAX(cls2siz[ty.cls],8);
+}
+static inline int
+stackargalign(IRType ty) {
+   return ty.isagg ? MAX(typedata[ty.dat].align, 8) : MAX(cls2siz[ty.cls],8);
 }
 
 static int
@@ -77,7 +98,12 @@ abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType t
    enum { NINT = countof(intregs), NFLT = 8 };
 
    if (!typ.isagg) {
-      if (kisflt(cls[0] = typ.cls) && *nf < NFLT) {
+      if (typ.cls == KF80) { /* X87 -> MEMORY */
+         r[0] = alignup(*ns, 16);
+         cls[0] = KF80;
+         *ns = r[0] + 16;
+         return 0;
+      } else if (kisflt(cls[0] = typ.cls) && *nf < NFLT) {
          r[0] = XMM0 + (*nf)++;
       } else if (kisint(cls[0]) && *ni < NINT) {
          r[0] = intregs[(*ni)++];
@@ -89,10 +115,10 @@ abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType t
       return 1;
    }
    cls[0] = cls[1] = 0;
-   int ret = classify(cls, &typedata[typ.dat], 0);
+   int ret = classify(cls, &typedata[typ.dat], /*off=*/0);
    if (!ret) { /*MEMORY*/
-      r[0] = *ns;
-      *ns = alignup(*ns + typedata[typ.dat].siz, 8);
+      r[0] = alignup(*ns, stackargalign(typ));
+      *ns = r[0] + stackargsize(typ);
       return 0;
    }
    assert(ret <= 2);
@@ -106,8 +132,8 @@ abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType t
          r[i] = intregs[(*ni)++];
       else { /* MEMORY */
          *ni = ni_save, *nf = nf_save;
-         r[0] = *ns;
-         *ns = alignup(*ns + typedata[typ.dat].siz, 8);
+         r[0] = alignup(*ns, stackargalign(typ));
+         *ns = r[0] + stackargsize(typ);
          r[1] = -1;
          return cls[0] = cls[1] = 0;
       }
@@ -118,12 +144,20 @@ abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType t
 static int
 abiret(int r[2], uchar cls[2], uchar *r2off, int *ni, IRType typ) {
    if (!typ.isagg) {
-      r[0] = kisflt(cls[0] = typ.cls) ? XMM0 : RAX;
+      if ((cls[0] = typ.cls) == KF80) *r = FP0;
+      else *r = kisflt(typ.cls) ? XMM0 : RAX;
       return 1;
+   }
+   const TypeData *td = &typedata[typ.dat];
+   if (iscomplext(td->t) && type2cls[td->child.t] == KF80) {
+      *r2off = 16;
+      cls[0] = cls[1] = KF80;
+      r[0] = FP0, r[1] = FP1;
+      return 2;
    }
 
    cls[0] = cls[1] = 0;
-   int ret = classify(cls, &typedata[typ.dat], 0);
+   int ret = classify(cls, td, 0);
    if (!ret) { /* MEMORY */
       assert(*ni == 0);
       r[0] = RAX; /* on return should contain result location address */
@@ -191,7 +225,7 @@ vastart(Function *fn, Block *blk, int *curi) {
          if (abi.reg < XMM0) ++gpr0;
          else ++fpr0;
       } else {
-         stk0 = abi.stk+8;
+         stk0 = abi.stk + stackargsize(abi.ty);
       }
    }
    /* set ap->reg_save_area */
@@ -211,6 +245,22 @@ vastart(Function *fn, Block *blk, int *curi) {
    *curi = i-1;
 }
 
+static Ref
+vaarg_stack(Function *fn, Block *blk, int *curi, Ref ap, uint align, uint size) {
+   assert(ispo2(align) && align<1<<20);
+   assert((size & (align-1)) == 0);
+   Ref adr = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ap, mkref(RICON, 8)));
+   /* ovf = l->overflow_arg_area */
+   Ref ovf = insertinstr(blk, (*curi)++, mkinstr1(Oloadi64, KPTR, adr));
+   /* alignup(ovf, A) => (ovf+A)&-A */
+   ovf = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ovf, mkref(RICON, align-1)));
+   ovf = insertinstr(blk, (*curi)++, mkinstr2(Oand, KPTR, ovf, mkintcon(KPTR, -(s64int)align)));
+   /* update l->overflow_arg_area += size */
+   Ref updated = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ovf, mkref(RICON, size)));
+   insertinstr(blk, (*curi)++, mkinstr2(Ostorei64, 0, adr, updated));
+   return ovf;
+}
+
 static void
 vaarg(Function *fn, Block *blk, int *curi) {
    int r[2];
@@ -222,11 +272,10 @@ vaarg(Function *fn, Block *blk, int *curi) {
    IRType ty = ref2type(instrtab[var].r);
 
    assert(instrtab[var].op == Ovaarg);
-   blk->ins.p[*curi] = newinstr(blk, (Instr){Onop});
 
    int ret = abiarg(r, cls, &r2off, &ni, &nf, &ns, ty);
-
    if (ret == 1) {
+      blk->ins.p[*curi] = newinstr(blk, (Instr){Onop});
       Block *merge;
       Ref phi, args[2], tmp, roff;
       /* int: l->gp_offset < 48 - num_gp * 8 */
@@ -253,15 +302,8 @@ vaarg(Function *fn, Block *blk, int *curi) {
       }
       useblk(fn, blk->s2);
       {
-         /* phi1: l->overflow_arg_area */
-         Ref adr = irbinop(fn, Oadd, KPTR, ap, mkref(RICON, 8));
-         Ref ovf = addinstr(fn, mkinstr1(Oloadi64, KPTR, adr));
-         /* align no-op */
-
-         args[1] = ovf;
-         /* update l->overflow_arg_area += size */
-         int siz = 8;
-         addinstr(fn, mkinstr2(Ostorei64, 0, adr, irbinop(fn, Oadd, KPTR, ovf, mkref(RICON, siz))));
+         int i = 0;
+         args[1] = vaarg_stack(fn, blk->s2, &i, ap, 8, 8);
          putbranch(fn, merge);
       }
       assert(merge->npred == 2);
@@ -274,8 +316,17 @@ vaarg(Function *fn, Block *blk, int *curi) {
          instrtab[var] = mkinstr1(Ocopy, KPTR, phi);
       }
       fn->prop &= ~FNUSE;
-   } else {
+   } else if (ret == 0 && *cls == KF80) {
+      Ref ptr = vaarg_stack(fn, blk, curi, ap, 16, 16);
+      instrtab[var] = mkinstr1(Oloadf80, KF80, ptr);
+      fn->prop &= ~FNUSE;
+   } else if (!ret) {
       assert(ty.isagg);
+      Ref ptr = vaarg_stack(fn, blk, curi, ap, stackargalign(ty), stackargsize(ty));
+      instrtab[var] = mkinstr1(Ocopy, KPTR, ptr);
+      fn->prop &= ~FNUSE;
+   } else {
+      //assert(ty.isagg);
       Type typ = mktype(typedata[ty.dat].t, .dat = ty.dat);
       fatal(NULL, "NYI: va_arg for '%ty' (#int=%d,#sse=%d,#stk=%d)", typ, ni, nf, ns);
    }
@@ -299,8 +350,8 @@ static const char x86_64_rnames[][6] = {
 };
 
 MCTarg t_x86_64_sysv = {
-   .rf = {{RAX, 16, R11}, {XMM0, 16, XMM15}},
-   .nrf = 2,
+   .rf = {{RAX, 16, R11}, {XMM0, 16, XMM15}, {FP0, 8, FP7}},
+   .nrf = 3,
    .rcallee = BIT(RBX) | BIT(R12) | BIT(R13) | BIT(R14) | BIT(R15),
    .rglob = BIT(RSP) | BIT(RBP),
    .rnames = x86_64_rnames,

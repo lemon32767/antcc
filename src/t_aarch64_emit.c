@@ -968,8 +968,8 @@ emitinstr(uchar **pcode, Function *fn, Block *blk, int curi, Instr *ins) {
       X2 = cls == KI32 ? Xfcvtzuw : Xfcvtzux;
       cls = KF64;
       goto Cvt;
-   case Ocvtf32f64: cls = KF32; X2 = Xfcvtsd; goto Cvt;
-   case Ocvtf64f32: cls = KF32; X2 = Xfcvtds; goto Cvt;
+   case Ocvtf32f: cls = KF32; X2 = Xfcvtsd; goto Cvt;
+   case Ocvtf64f: cls = KF32; X2 = Xfcvtds; goto Cvt;
    Cvt:
       X2(pcode, cls, reg2oper(ins->reg-1), ref2oper(ins->l));
       break;

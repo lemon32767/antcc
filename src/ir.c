@@ -1,30 +1,32 @@
 #include "ir.h"
 #include "obj.h"
 #include "u_hash.h"
+#include <stdint.h>
 
 uchar type2cls[NTYPETAG];
 uchar cls2siz[] = {
-   [KI32] = 4, [KI64] = 8, [KF32] = 4, [KF64] = 8,
+   [KI32] = 4, [KI64] = 8, [KF32] = 4, [KF64] = 8, [KF80] = 16,
    [KMI8] = 1, [KMI16] = 2
 };
 uchar cls2load[] = {
-   [KI32] = Oloadu32, [KI64] = Oloadi64,
-   [KF32] = Oloadf32, [KF64] = Oloadf64, [KPTR] = -1
+   [KI32] = Oloadu32, [KI64] = Oloadi64, [KPTR] = -1,
+   [KF32] = Oloadf32, [KF64] = Oloadf64, [KF80] = Oloadf80,
 }, cls2store[] = {
-   [KI32] = Ostorei32, [KI64] = Ostorei64,
-   [KF32] = Ostoref32, [KF64] = Ostoref64, [KPTR] = -1
+   [KI32] = Ostorei32, [KI64] = Ostorei64, [KPTR] = -1,
+   [KF32] = Ostoref32, [KF64] = Ostoref64, [KF80] = Ostoref80,
 };
-const uchar siz2intcls[] = { [1] = KI32, [2] = KI32, [4] = KI32, [8] = KI64 };
+const uchar siz2intcls[] = { [1] = KI32, [2] = KI32, [4] = KI32, [8] = KI64, [16] = 0 };
 const uchar _loadstoreszcls[] = {
-   [Oloads8  - Oloads8] = 1|KI32<<4, [Oloadu8  - Oloads8] = 1|KI32<<4,
-   [Oloads16 - Oloads8] = 2|KI32<<4, [Oloadu16 - Oloads8] = 2|KI32<<4,
-   [Oloads32 - Oloads8] = 4|KI32<<4, [Oloadu32 - Oloads8] = 4|KI32<<4,
-   [Oloadi64 - Oloads8] = 8|KI64<<4,
-   [Oloadf32 - Oloads8] = 4|KF32<<4,
-   [Oloadf64 - Oloads8] = 8|KF64<<4,
-   [Ostorei8  - Oloads8] = 1|KI32<<4, [Ostorei16 - Oloads8] = 2|KI32<<4,
-   [Ostorei32 - Oloads8] = 4|KI32<<4, [Ostorei64 - Oloads8] = 8|KI64<<4,
-   [Ostoref32 - Oloads8] = 4|KF32<<4, [Ostoref64 - Oloads8] = 8|KF64<<4,
+   [Oloads8  - Oloads8] = 0|KI32<<4, [Oloadu8  - Oloads8] = 0|KI32<<4,
+   [Oloads16 - Oloads8] = 1|KI32<<4, [Oloadu16 - Oloads8] = 1|KI32<<4,
+   [Oloads32 - Oloads8] = 2|KI32<<4, [Oloadu32 - Oloads8] = 2|KI32<<4,
+   [Oloadi64 - Oloads8] = 3|KI64<<4,
+   [Oloadf32 - Oloads8] = 2|KF32<<4, [Oloadf64 - Oloads8] = 3|KF64<<4,
+   [Oloadf80 - Oloads8] = 4|KF80<<4,
+   [Ostorei8  - Oloads8] = 0|KI32<<4, [Ostorei16 - Oloads8] = 1|KI32<<4,
+   [Ostorei32 - Oloads8] = 2|KI32<<4, [Ostorei64 - Oloads8] = 3|KI64<<4,
+   [Ostoref32 - Oloads8] = 2|KF32<<4, [Ostoref64 - Oloads8] = 3|KF64<<4,
+   [Ostoref80 - Oloads8] = 4|KF80<<4,
 };
 const uchar _load2ext[] = {
    [Oloads8  - Oloads8] = Oexts8,  [Oloadu8  - Oloads8] = Oextu8,
@@ -98,7 +100,7 @@ irinit(Function *fn) {
       }
       type2cls[TYFLOAT] = KF32;
       type2cls[TYDOUBLE] = KF64;
-      type2cls[TYLDOUBLE] = KF64;
+      type2cls[TYLDOUBLE] = targ_ldblbits == 80 ? KF80 : KF64;
       type2cls[TYPTR] = KPTR;
       type2cls[TYARRAY] = KPTR;
       cls2siz[KPTR] = targ_primsizes[TYPTR];
@@ -179,9 +181,23 @@ mkfltdcon(double f) {
 }
 
 Ref
+mkflt80con(float80 f) {
+   /* kludge: reuse contab backing array as a buffer for the boxed f80 */
+   while ((uintptr_t)(contab.p+contab.n) & 15) vresize(&contab, contab.n+1); /* align */
+   int i = contab.n;
+   do vresize(&contab, contab.n+1); while ((sizeof *contab.p * contab.n)-i < 16);
+   *(float80 *)&contab.p[i] = f;
+   return newxcon(&(IRCon){.cls = KF80, .f80i = i});
+}
+
+Ref
 mkfltcon_np(enum irclass k, double f) {
    assert(kisflt(k));
-   return k == KF32 ? mkfltscon(f) : mkfltdcon(f);
+   switch (k) { default: assert(0);
+   case KF32: return mkfltscon(f);
+   case KF64: return mkfltdcon(f);
+   case KF80: return mkflt80con(F80(f));
+   }
 }
 
 double
@@ -189,8 +205,25 @@ fltconval_np(Ref r) {
    if (r.t == RICON) return r.i;
    assert(r.t == RXCON && contab.p[r.i].cls);
    IRCon *con = &contab.p[r.i];
-   return con->cls == KF32 ? con->fs : con->fd;
+   switch (con->cls) { default: assert(0);
+   case KF32: return con->fs;
+   case KF64: return con->fd;
+   case KF80: return f80tofd(flt80conval(con));
+   }
 }
+
+float80
+flt80conval(const IRCon *con) {
+   return *(float80 *)&contab.p[con->f80i];
+}
+
+float80
+flt80convalr(Ref r) {
+   if (r.bits == ZEROREF.bits) return F80(0);
+   assert(r.t == RXCON && contab.p[r.i].cls == KF80);
+   return flt80conval(&contab.p[r.i]);
+}
+
 
 static inline enum irclass
 clsptrfilt(enum irclass k) {
@@ -221,6 +254,7 @@ bool
 clseqlrefcls(enum irclass k, Ref r) {
    if (r.t == RICON && kisint(k)) return 1;
    if (r.bits == UNDREF.bits) return 1;
+   if (kisflt(k) && r.bits == ZEROREF.bits) return 1;
    return irclseql0(k, irrefcls(r));
 }
 
