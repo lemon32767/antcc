@@ -235,6 +235,21 @@ typedef struct Function {
 
 #define FREQUIRE(_prop) assert((fn->prop & (_prop)) == (_prop) && "preconditions not met")
 
+enum { MAXABIARGREGS = 2 };
+enum abiargdesc {
+   ADREG, ADSTACK, /* direct (by-value) */
+   AIREG, AISTACK, /* indirect (by-pointer) */
+};
+typedef union ABIArgDesc {
+   uchar t; /* abiargdesc */
+   struct { uchar _r_t;
+      uchar nreg, stride;
+      uchar cls[MAXABIARGREGS];
+      uchar reg[MAXABIARGREGS];
+   };
+   struct { uchar _s_t; int stk; };
+} ABIArgDesc;
+
 enum { MAXMCREGFILES = 3 };
 typedef struct MCRegFile MCRegFile;
 typedef struct MCTarg {
@@ -250,26 +265,21 @@ typedef struct MCTarg {
    } feat;
    enum objkind objkind;
    /* abiret: lower return type:
-    *  scalar/small struct -> returns number of regs (1..2),
-    *                         r & cls filled with reg and irclass of each scalar return,
-    *                         for struct, r2off filled with byte offset within struct for 2nd reg
-    *  big struct -> returns 0, is passed via hidden pointer argument,
-    *                r[0] contains register for returning said pointer or -1,
-    *                r[1] contains register for hidden pointer argument,
-    *                     *ni is set to 1 if said register is the first ABI integer argument
+    *  scalar/small struct -> {ADREG, #regs, stride, clss, regs}
+    *  big struct -> {AIREG (hidden pointer argument),
+    *                 .reg = {register for returning pointer or -1,
+    *                         register where hidden pointer arg is passed}}
+    *                 *ni is set to 1 if said reg consumes the first ABI arguments GPR
     */
-   int (*abiret)(int r[2], uchar cls[2], uchar *r2off, int *ni, IRType);
+   ABIArgDesc (*abiret)(int *ni, IRType);
    /* abiarg: lower argument type:
-    *  scalar/small struct -> returns number of regs (1..2),
-    *                         r & cls filled with reg and irclass of each scalar arg
-    *                         for struct, r2off filled with byte offset within struct for 2nd reg
-    *                         if reg == -1 -> stack
-    *  big struct -> returns 0,
-    *                if passed in stack   cls[0] == 0, r[0] == negative SP offset
-    *                if passed by pointer cls[0] == KPTR, r[0] contains integer register
-    *                                                     or negative SP offset if stack
+    *  pass in regs: {ADREG, #regs, stride, clss, regs}
+    *  pass by-value in the stack: {ADSTACK, stkoff} (negative SP offset)
+    *  pass by-pointer in a GPR: {AIREG, 1, 0, KPTR, reg}
+    *  pass by-pointer in the stack: {AISTACK, stkoff} (negative SP offset)
+    * update ni, nf with #regs consumed, ns with stack usage
     */
-   int (*abiarg)(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType);
+   ABIArgDesc (*abiarg)(int *ni, int *nf, int *ns, IRType);
    void (*vastart)(Function *, Block *, int *curi);
    void (*vaarg)(Function *, Block *, int *curi);
    int (*symaccess)(int con);
