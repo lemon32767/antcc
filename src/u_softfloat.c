@@ -430,7 +430,7 @@ f80enc(void *buf, size_t sz, float80 f) {
 }
 
 float80
-f80dec(void *buf) {
+f80dec(const void *buf) {
    int exp = rd16targ((uchar *)buf + 8);
    int e = exp&0x7FFF;
    u64int m = rd64targ(buf);

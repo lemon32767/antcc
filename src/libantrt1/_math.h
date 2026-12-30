@@ -168,14 +168,14 @@ __rt_creall(long double complex z) { return ((long double *)&z)[0]; }
 static inline long double
 __rt_cimagl(long double complex z) { return ((long double *)&z)[1]; }
 #else
-#define __rt_fabsl(x) __rt_fabsd(x)
-#define __rt_isfinitel(x) __rt_isfinitef(x)
-#define __rt_copysignl(x,y) __rt_copysignd(x,y)
-#define __rt_fmaxl(x,y) __rt_fmaxd(x,y)
-#define __rt_logbl(x) __rt_logbd(x)
-#define __rt_scalbnl(x,n) __rt_scalbnd(x,n)
-#define __rt_creall(x) __rt_creald(x)
-#define __rt_cimagl(x) __rt_cimagd(x)
+#define __rt_fabsl __rt_fabsd
+#define __rt_isfinitel __rt_isfinitef
+#define __rt_copysignl __rt_copysignd
+#define __rt_fmaxl __rt_fmaxd
+#define __rt_logbl __rt_logbd
+#define __rt_scalbnl __rt_scalbnd
+#define __rt_creall __rt_creald
+#define __rt_cimagl __rt_cimagd
 #endif
 
 /** generic **/

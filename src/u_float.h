@@ -68,7 +68,7 @@ bool f80equ(float80,float80), f80lth(float80,float80), f80gth(float80,float80),
      f80lte(float80,float80), f80gte(float80,float80);
 float80 strtof80(const char *, char **);
 char *f80enc(void *, size_t, float80);
-float80 f80dec(void *);
+float80 f80dec(const void *);
 int f80fmt(char *, size_t, const char *, float80);
 
 #endif
