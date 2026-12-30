@@ -246,7 +246,7 @@ vastart(Function *fn, Block *blk, int *curi) {
 }
 
 static Ref
-vaarg_stack(Function *fn, Block *blk, int *curi, Ref ap, uint align, uint size) {
+vaarg_stack(Function *fn, Block *blk, int *curi, Ref ap, uint size, uint align) {
    assert(ispo2(align) && align<1<<20);
    assert((size & (align-1)) == 0);
    Ref adr = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ap, mkref(RICON, 8)));
@@ -259,6 +259,33 @@ vaarg_stack(Function *fn, Block *blk, int *curi, Ref ap, uint align, uint size) 
    Ref updated = insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ovf, mkref(RICON, size)));
    insertinstr(blk, (*curi)++, mkinstr2(Ostorei64, 0, adr, updated));
    return ovf;
+}
+
+static Ref
+vaarg_have_regs(Function *fn, Block *blk, int *curi, Ref ap, enum irclass k, int n, Ref *roff) {
+   assert(kisint(k) || in_range(k, KF32, KF64));
+   assert(in_range((uint)n, 1, 2));
+   bool gpr = kisint(k);
+   /* int: l->gp_offset < 48 - num_gp * 8 */
+   /* sse: l->fp_offset < 304 - num_gp * 16 (why 304? ... 176) */
+   Ref t = gpr ? ap : insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ap, mkref(RICON, 4)));
+   *roff = insertinstr(blk, (*curi)++, mkinstr1(Oloadu32, KI32, t));
+   return insertinstr(blk, (*curi)++, mkinstr2(Oulte, KI32, *roff, mkref(RICON, gpr ? 48 - n*8 : 176 - n*16)));
+}
+
+static Ref
+vaarg_next_regs(Function *fn, Ref ap, enum irclass k, int n, Ref *roff) {
+   assert(kisint(k) || in_range(k, KF32, KF64));
+   assert(in_range((uint)n, 1, 2));
+   bool gpr = kisint(k);
+
+   /* phi0: &l->reg_save_area[l->gp/fp_offset] */
+   Ref sav = addinstr(fn, mkinstr1(Oloadi64, KPTR, irbinop(fn, Oadd, KPTR, ap, mkref(RICON, 16))));
+   Ref adr = irbinop(fn, Oadd, KPTR, sav, irunop(fn, Oexts32, KI64, *roff));
+   /* l->gp/fp_offset += num_gp/fp * 8(16) */
+   *roff = irbinop(fn, Oadd, KI32, *roff, mkref(RICON, gpr ? n*8 : n*16));
+   addinstr(fn, mkinstr2(Ostorei32, 0, irbinop(fn, Oadd, KPTR, ap, mkref(RICON, gpr ? 0 : 4)), *roff));
+   return adr;
 }
 
 static void
@@ -274,36 +301,49 @@ vaarg(Function *fn, Block *blk, int *curi) {
    assert(instrtab[var].op == Ovaarg);
 
    int ret = abiarg(r, cls, &r2off, &ni, &nf, &ns, ty);
-   if (ret == 1) {
+   if (ret >= 1) {
       blk->ins.p[*curi] = newinstr(blk, (Instr){Onop});
-      Block *merge;
-      Ref phi, args[2], tmp, roff;
-      /* int: l->gp_offset < 48 - num_gp * 8 */
-      /* sse: l->fp_offset < 304 - num_gp * 16 (why 304? ... 176) */
-      tmp = ni ? ap : insertinstr(blk, (*curi)++, mkinstr2(Oadd, KPTR, ap, mkref(RICON, 4)));
-      roff = insertinstr(blk, (*curi)++, mkinstr1(Oloadu32, KI32, tmp));
-      tmp = insertinstr(blk, (*curi)++, mkinstr2(Oulte, KI32, roff, mkref(RICON, ni ? 48 - ni*8 : 176 - nf*16)));
-      merge = blksplitafter(fn, blk, *curi);
+      assert(ret <= 2 && ni+nf <= 2);
+      Ref phi, args[2], t1, t2, roff[2], adr[2];
+      Block *merge = blksplitafter(fn, blk, *curi);
       blk->jmp.t = 0;
       useblk(fn, blk);
-      putcondbranch(fn, tmp, newblk(fn), newblk(fn));
+      Ref stktemp = NOREF;
+      if (ret > 1 && nf)
+         stktemp = addinstr(fn, mkalloca(stackargsize(ty), stackargalign(ty)));
+      t1 = vaarg_have_regs(fn, blk, curi, ap, cls[0], kisint(cls[0])?ni:nf, roff+0);
+      if (ni && nf) {
+         assert(ret == 2 && kisint(cls[0]) != kisint(cls[1]));
+         t2 = vaarg_have_regs(fn, blk, curi, ap, cls[1], kisint(cls[1])?ni:nf, roff+1);
+         t1 = insertinstr(blk, (*curi)++, mkinstr2(Oand, KI32, t1, t2));
+      }
+      putcondbranch(fn, t1, newblk(fn), newblk(fn));
       useblk(fn, blk->s1);
-      {
-         /* phi0: &l->reg_save_area[l->gp/fp_offset] */
-         Ref sav = addinstr(fn, mkinstr1(Oloadi64, KPTR, irbinop(fn, Oadd, KPTR, ap, mkref(RICON, 16))));
-         args[0] = irbinop(fn, Oadd, KPTR, sav, irunop(fn, Oexts32, KI64, roff));
-         /* l->gp/fp_offset += num_gp/fp * 8(16) */
-         roff = irbinop(fn, Oadd, KI32, roff, mkref(RICON, ni ? ni * 8 : nf * 16));
-         addinstr(fn, mkinstr2(Ostorei32, 0, irbinop(fn, Oadd, KPTR, ap, mkref(RICON, ni ? 0 : 4)), roff));
+      { /* regs case */
+         adr[0] = vaarg_next_regs(fn, ap, cls[0], kisint(cls[0])?ni:nf, roff+0);
+         if (stktemp.bits) { /* need stack copy? */
+            if (ni)
+               adr[1] = vaarg_next_regs(fn, ap, cls[1], kisint(cls[1])?ni:nf, roff+1);
+            else /* SSE regs always 16 bytes apart */
+               adr[1] = irbinop(fn, Oadd, KPTR, adr[0], mkref(RICON, 16));
+            for (int i = 0; i < 2; ++i) {
+               Ref s = irbinop(fn, Oadd, KPTR, stktemp, mkref(RICON, i*r2off));
+               Ref ld = addinstr(fn, mkinstr1(cls2load[cls[i]], cls[i], adr[i]));
+               addinstr(fn, mkinstr2(cls2store[cls[i]],0, s, ld));
+            }
+            args[0] = stktemp;
+         } else {
+            args[0] = adr[0];
+         }
          assert(merge->npred == 1);
          blkpred(merge, 0) = blk->s1;
          blk->s1->jmp.t = Jb;
          blk->s1->s1 = merge;
       }
       useblk(fn, blk->s2);
-      {
+      { /* stack case */
          int i = 0;
-         args[1] = vaarg_stack(fn, blk->s2, &i, ap, 8, 8);
+         args[1] = vaarg_stack(fn, blk->s2, &i, ap, stackargsize(ty), stackargalign(ty));
          putbranch(fn, merge);
       }
       assert(merge->npred == 2);
@@ -311,25 +351,20 @@ vaarg(Function *fn, Block *blk, int *curi) {
       phi = insertphi(merge, KPTR);
       memcpy(phiargs(phi.i), args, sizeof args);
       if (!ty.isagg) {
-         instrtab[var] = mkinstr1(cls2load[cls[0]], cls[0], phi);
+         assert(ret == 1);
+         instrtab[var] = mkinstr1(cls2load[*cls], *cls, phi);
       } else {
          instrtab[var] = mkinstr1(Ocopy, KPTR, phi);
       }
-      fn->prop &= ~FNUSE;
    } else if (ret == 0 && *cls == KF80) {
       Ref ptr = vaarg_stack(fn, blk, curi, ap, 16, 16);
       instrtab[var] = mkinstr1(Oloadf80, KF80, ptr);
-      fn->prop &= ~FNUSE;
    } else if (!ret) {
       assert(ty.isagg);
-      Ref ptr = vaarg_stack(fn, blk, curi, ap, stackargalign(ty), stackargsize(ty));
+      Ref ptr = vaarg_stack(fn, blk, curi, ap, stackargsize(ty), stackargalign(ty));
       instrtab[var] = mkinstr1(Ocopy, KPTR, ptr);
-      fn->prop &= ~FNUSE;
-   } else {
-      //assert(ty.isagg);
-      Type typ = mktype(typedata[ty.dat].t, .dat = ty.dat);
-      fatal(NULL, "NYI: va_arg for '%ty' (#int=%d,#sse=%d,#stk=%d)", typ, ni, nf, ns);
-   }
+   } else assert(!"unreachable");
+   fn->prop &= ~FNUSE;
 }
 
 static int
