@@ -57,86 +57,90 @@ classify(const TypeData *td) {
    return cls_hfa(&hfa_t, td) ? type2cls[hfa_t] : (td->siz > 4 ? KI64 : KI32);
 }
 
-/* XXX types with alignment >= 16 */
+static inline int
+stackargalign(IRType ty) {
+   uint a = ty.isagg ? typedata[ty.dat].align : cls2siz[ty.cls];
+   return a <= 8 ? 8 : 16;
+}
 
-static int
-abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType typ) {
+static ABIArgDesc
+abiarg(int *ni, int *nf, int *ns, IRType typ) {
    enum { NINT = 8, NFLT = 8 };
+   ABIArgDesc d;
    if (!typ.isagg) {
-      if (kisflt(cls[0] = typ.cls) && *nf < 8) {
-         r[0] = V(0) + (*nf)++;
-      } else if (kisint(cls[0]) && *ni < NINT) {
-         r[0] = R0 + (*ni)++;
+      d.cls[0] = typ.cls;
+      if (kisflt(d.cls[0]) && *nf < 8) {
+         d.reg[0] = V(0) + (*nf)++;
+      } else if (kisint(d.cls[0]) && *ni < NINT) {
+         d.reg[0] = R0 + (*ni)++;
       } else { /* passed on the stack */
-         r[0] = *ns;
+         d.t = ADSTACK, d.stk = *ns;
          *ns += 8;
-         return 0;
+         return d;
       }
-      return 1;
+      d.t = ADREG, d.nreg = 1;
+      return d;
    }
-   cls[0] = cls[1] = 0;
    enum irclass k = classify(&typedata[typ.dat]);
    if (!k) { /* copied to caller memory and passed as a pointer */
-      cls[0] = KPTR;
       if (*ni < NINT) { /* in a gpr */
-         r[0] = R0 + (*ni)++;
-         return 1;
+         d.t = AIREG, d.nreg = 1, d.cls[0] = KPTR, d.reg[0] = R0 + (*ni)++;
+         return d;
       } else { /* that pointer, passed on the stack */
-         r[0] = *ns;
+         d.t = AISTACK, d.stk = *ns;
          *ns += 8;
-         return -1;
+         return d;
       }
    }
-   *r2off = cls2siz[k];
    int n;
    uint tsiz = typedata[typ.dat].siz;
    if (kisflt(k)) { /* HFAA ([1..4]f32 or [1..2]f64) */
       n = tsiz / cls2siz[k];
       assert(n <= 2 && "oops");
       if (n <= NFLT - *nf) {
-         for (int i = 0; i < n; ++i) {
-            r[i] = V(0) + *nf + i;
-            cls[i] = k;
-         }
+         d.t = ADREG, d.nreg = n, d.stride = cls2siz[k];
+         for (int i = 0; i < n; ++i)
+            d.reg[i] = V(*nf+i), d.cls[i] = k;
          *nf += n;
+         return d;
       } else { /* stack */
          *nf = NFLT;
-      Stack:
-         r[0] = *ns;
-         *ns = alignup(*ns + tsiz, 8);
-         r[1] = -1;
-         return cls[0] = cls[1] = 0;
       }
    } else { /* Composite Type <= 16 bytes */
       n = 1 + (tsiz > 8);
       if (n <= NINT - *ni) {
-         r[0] = R0 + *ni;
-         if (n > 1) r[1] = r[0] + 1;
+         d.t = ADREG, d.nreg = n, d.stride = cls2siz[k];
+         d.reg[0] = R0 + *ni;
+         if (n > 1) d.reg[1] = d.reg[0] + 1;
+         d.cls[0] = tsiz > 4 ? KI64 : KI32;
+         if (n > 1) d.cls[1] = KI64;
          *ni += n;
-         cls[0] = tsiz > 4 ? KI64 : KI32;
-         if (n > 1) cls[1] = KI64;
+         return d;
       } else {
          *ni = NINT;
-         goto Stack;
       }
    }
-   return n;
+   d.t = ADSTACK;
+   d.stk = *ns;
+   *ns = alignup(*ns + tsiz, stackargalign(typ));
+   return d;
 }
 
-static int
-abiret(int r[2], uchar cls[2], uchar *r2off, int *_ni, IRType typ) {
+static ABIArgDesc
+abiret(int *_ni, IRType typ) {
+   ABIArgDesc d;
    if (!typ.isagg) {
-      r[0] = kisflt(cls[0] = typ.cls) ? V(0) : R0;
-      return 1;
+      d.t = ADREG, d.nreg = 1, d.cls[0] = typ.cls;
+      d.reg[0] = kisflt(typ.cls) ? V(0) : R0;
+      return d;
    }
    int ni = 0, nf = 0, ns = 0;
-   int ret = abiarg(r, cls, r2off, &ni, &nf, &ns, typ);
-   if (ret && cls[0] != KPTR) /* in regs */
-      return ret;
+   d = abiarg(&ni, &nf, &ns, typ);
+   if (d.t == ADREG) /* in regs */
+      return d;
    /* caller-allocated result address in x8 */
-   r[0] = -1;
-   r[1] = R(8);
-   return 0;
+   d.t = AIREG, *d.cls = KPTR, d.reg[0] = -1, d.reg[1] = R(8);
+   return d;
 }
 
 /* Layout of va_list:
@@ -208,10 +212,7 @@ vastart(Function *fn, Block *blk, int *curi) {
 
 static void
 vaarg(Function *fn, Block *blk, int *curi) {
-   int r[2];
-   uchar cls[2];
    int ngr = 0, nvr = 0, nstk = 0;
-   uchar r2off;
    int var = blk->ins.p[*curi];
    Ref ap = instrtab[var].l;
    IRType ty = ref2type(instrtab[var].r);
@@ -219,7 +220,7 @@ vaarg(Function *fn, Block *blk, int *curi) {
 
    assert(instrtab[var].op == Ovaarg);
    blk->ins.p[*curi] = newinstr(blk, (Instr){Onop});
-   int ret = abiarg(r, cls, &r2off, &ngr, &nvr, &nstk, ty);
+   ABIArgDesc d = abiarg(&ngr, &nvr, &nstk, ty);
 
    /* https://github.com/ARM-software/abi-aa/blob/2025Q4/aapcs64/aapcs64.rst#144the-va_arg-macro */
    int regwidth = nvr ? 16 : 8,
@@ -227,7 +228,7 @@ vaarg(Function *fn, Block *blk, int *curi) {
        xr_top_off = nvr ? VL_VR_TOP_OFF : VL_GR_TOP_OFF;
    Ref poffs, tmp, offs, args[2];
    Block *end, *on_stack, *regsave1;
-   if (ret > 0) { /* uses regs. not HFA */
+   if (d.t == ADREG || d.t == AIREG) { /* uses regs. not HFA */
       assert((ngr > 0) ^ (nvr > 0)); /* either all GRs or all VRs */
       int nreg = ngr | nvr;
       end = blksplitafter(fn, blk, *curi);
@@ -273,7 +274,8 @@ vaarg(Function *fn, Block *blk, int *curi) {
    fn->prop &= ~FNUSE;
    if (!ty.isagg) {
       /* *(type *)arg */
-      instrtab[var] = mkinstr1(cls2load[cls[0]], cls[0], phi);
+      assert(d.t == ADREG);
+      instrtab[var] = mkinstr1(cls2load[d.cls[0]], d.cls[0], phi);
    } else {
       instrtab[var] = mkinstr1(Ocopy, KPTR, phi);
    }

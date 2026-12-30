@@ -59,7 +59,6 @@ typedef struct IRCall {
    ushort argstksiz;
    ABIArg *abiarg;
    ABIArg abiret[2];
-   uchar r2off;
    bool do_rvo;
 } IRCall;
 
@@ -245,9 +244,10 @@ typedef union ABIArgDesc {
    struct { uchar _r_t;
       uchar nreg, stride;
       uchar cls[MAXABIARGREGS];
-      uchar reg[MAXABIARGREGS];
+      schar reg[MAXABIARGREGS];
    };
    struct { uchar _s_t; int stk; };
+   struct { uchar Z, _pad[12-1]; };
 } ABIArgDesc;
 
 enum { MAXMCREGFILES = 3 };

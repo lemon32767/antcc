@@ -10,54 +10,55 @@
 
 typedef vec_of(ABIArg) ABIArgVec;
 
-static int
-abiret(ABIArg abiret[2], ABIArgVec *abiargs, uchar *r2off, int *ni, IRType retty) {
-   int r[2];
-   uchar cls[2];
-   int retreg = 0;
-   retreg = mctarg->abiret(r, cls, r2off, ni, retty);
+static ABIArgDesc
+abiret(ABIArg abiret[2], ABIArgVec *abiargs, int *ni, IRType retty) {
+   ABIArgDesc d = mctarg->abiret(ni, retty);
    if (retty.isagg) {
-      if (!retreg) {
-         vpush(abiargs, ((ABIArg) { cls2type(KPTR), .reg = r[1] }));
-         if (r[0] == -1) {
+      if (d.t == AIREG) { /* aggregate by hidden pointer */
+         vpush(abiargs, ((ABIArg) { cls2type(KPTR), .reg = d.reg[1] }));
+         if (d.reg[0] < 0) {
             memset(abiret, 0, 2*sizeof *abiret);
          } else {
             abiret[0].ty = cls2type(KPTR);
-            abiret[0].reg = r[0];
+            abiret[0].reg = d.reg[0];
          }
+         return d;
       }
    } else if (retty.cls) {
-      assert(retreg == 1);
+      assert(d.t == ADREG && d.nreg == 1);
    }
-   for (int i = 0; i < retreg; ++i) {
-      abiret[i].ty = cls2type(cls[i]);
+   assert(d.t == ADREG);
+   for (int i = 0; i < d.nreg; ++i) {
+      abiret[i].ty = cls2type(d.cls[i]);
       abiret[i].isstk = 0;
-      abiret[i].reg = r[i];
+      abiret[i].reg = d.reg[i];
    }
-   return retreg;
+   return d;
 }
 
-static int
-abiarg(ABIArgVec *abiargs, uchar *r2off, int *ni, int *nf, int *ns, IRType ty) {
-   int r[2];
-   uchar cls[2];
-   int ret = mctarg->abiarg(r, cls, r2off, ni, nf, ns, ty);
-   assert(r[0] == (short)r[0] && "arg stack frame too big :(");
-   if (!ret) { /* in stack */
-      vpush(abiargs, ((ABIArg) { ty, .isstk = 1, .stk = r[0] }));
-   } else if (ty.isagg && cls[0] == KPTR) { /* aggregate by pointer */
-      ABIArg a = { cls2type(KPTR) };
-      if (ret < 0) /* stack */
-         a.isstk = 1, a.stk = r[0];
-      else /* reg */
-         a.isstk = 0, a.reg = r[0];
-      vpush(abiargs, a);
-   } else { /* by regs */
-      vpush(abiargs, ((ABIArg) { cls2type(cls[0]), .reg = r[0] }));
-      if (ret == 2)
-         vpush(abiargs, ((ABIArg) { cls2type(cls[1]), .reg = r[1] }));
+static ABIArgDesc
+abiarg(ABIArgVec *abiargs, int *ni, int *nf, int *ns, IRType ty) {
+   ABIArgDesc d = mctarg->abiarg(ni, nf, ns, ty);
+   switch (d.t) {
+   case ADREG: /* by regs */
+      for (int i = 0; i < d.nreg; ++i)
+         vpush(abiargs, ((ABIArg) { cls2type(d.cls[i]), .reg = d.reg[i] }));
+      break;
+   case ADSTACK: /* by value in stack */
+      assert(d.stk == (short)d.stk && "arg stack frame too big :(");
+      vpush(abiargs, ((ABIArg) { ty, .isstk = 1, .stk = d.stk }));
+      break;
+   case AIREG: /* aggregate by pointer in reg */
+      vpush(abiargs, ((ABIArg) { cls2type(KPTR), .reg = d.reg[0] }));
+      break;
+   case AISTACK: /* aggregate by pointer in stack */
+      assert(d.stk == (short)d.stk && "arg stack frame too big :(");
+      vpush(abiargs, ((ABIArg) { cls2type(KPTR), .isstk = 1, .stk = d.stk }));
+      break;
+   default:
+      assert(0);
    }
-   return ret;
+   return d;
 }
 
 static Instr
@@ -81,7 +82,7 @@ copyparam(Function *fn, int *curi, int param, ABIArg abi) {
 }
 
 static void
-patchparam(Function *fn, int *curi, int *param, int tydat, int nabi, ABIArg abi[2], uchar r2off) {
+patchparam(Function *fn, int *curi, int *param, int tydat, int nabi, ABIArg abi[2], uchar stride) {
    Block *blk = fn->entry;
 
    for (; *curi < blk->ins.n; ++*curi) {
@@ -123,7 +124,7 @@ patchparam(Function *fn, int *curi, int *param, int tydat, int nabi, ABIArg abi[
          st = mkinstr2(cls2store[abi[0].ty.isagg ? KPTR : abi[0].ty.cls], 0, alloc, r[0]);
          insertinstr(blk, ++*curi, st);
          if (nabi > 1) {
-            Instr tmp = mkinstr2(Oadd, KPTR, alloc, mkref(RICON, r2off));
+            Instr tmp = mkinstr2(Oadd, KPTR, alloc, mkref(RICON, stride));
             st = mkinstr2(cls2store[abi[1].ty.cls], 0, insertinstr(blk, ++*curi, tmp), r[1]);
             insertinstr(blk, ++*curi, st);
          }
@@ -135,7 +136,7 @@ patchparam(Function *fn, int *curi, int *param, int tydat, int nabi, ABIArg abi[
 }
 
 static void
-load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar r2off, Block *blk, int *curi) {
+load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar stride, Block *blk, int *curi) {
    uint align = typedata[typ.dat].align;
    uint siz = typedata[typ.dat].siz;
    if (src.t == RTMP && oisalloca(instrtab[src.i].op)) {
@@ -156,7 +157,7 @@ load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar r2off,
          if (i == 0)
             ins.l = src;
          else {
-            Instr adr = mkinstr2(Oadd, KPTR, src, mkref(RICON, r2off));
+            Instr adr = mkinstr2(Oadd, KPTR, src, mkref(RICON, stride));
             ins.l = insertinstr(blk, (*curi)++, adr);
          }
          out[i] = insertinstr(blk, (*curi)++, ins);
@@ -173,7 +174,7 @@ load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar r2off,
             if (i+o == 0)
                ld.l = src;
             else {
-               Instr adr = mkinstr2(Oadd, KPTR, src, mkref(RICON, (i == 0 ? 0 : r2off) + o*align));
+               Instr adr = mkinstr2(Oadd, KPTR, src, mkref(RICON, i*stride + o*align));
                ld.l = insertinstr(blk, (*curi)++, adr);
             }
             temp = insertinstr(blk, (*curi)++, ld);
@@ -191,7 +192,7 @@ load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar r2off,
 
 static int
 patcharg(Block *blk, int *icall, IRCall *call,
-         int argidx, int nabi, ABIArg abi[2], uchar r2off) {
+         int argidx, int nabi, ABIArg abi[2], uchar stride) {
    int arginst = *icall - (call->narg - argidx);
    Instr *arg = &instrtab[blk->ins.p[arginst]];
    assert(arg->op == Oarg && arg->l.t == RTYPE);
@@ -228,7 +229,7 @@ patcharg(Block *blk, int *icall, IRCall *call,
          Ref r[2];
          IRType typ = ref2type(arg->l);
          delinstr(blk, arginst);
-         load2regs(r, typ, arg->r, nabi, abi, r2off, blk, &arginst);
+         load2regs(r, typ, arg->r, nabi, abi, stride, blk, &arginst);
          for (int i = 0; i < nabi; ++i)
             insertinstr(blk, arginst++, mkinstr2(Oarg, 0, mktyperef(abi[i].ty), r[i]));
          *icall = arginst + (call->narg - argidx - 1);
@@ -250,7 +251,8 @@ abi0_call(Function *fn, Instr *ins, Block *blk, int *curi, Ref retaddr) {
    vararg = call->vararg;
    ni = nf = ns = 0;
    assert(!ins->cls == !call->ret.bits);
-   nret = abiret(call->abiret, &abiargs, &call->r2off, &ni, call->ret);
+   ABIArgDesc rdesc = abiret(call->abiret, &abiargs, &ni, call->ret);
+   nret = rdesc.t == ADREG ? rdesc.nreg : 0;
    if (call->ret.isagg) { /* adjust struct return */
       IRType retty = call->ret;
       TypeData *td = &typedata[retty.dat];
@@ -281,10 +283,10 @@ abi0_call(Function *fn, Instr *ins, Block *blk, int *curi, Ref retaddr) {
       Instr *arg = &instrtab[blk->ins.p[arginst]];
       assert(arg->op == Oarg);
       IRType pty = ref2type(arg->l);
-      uchar r2off;
       int first = abiargs.n;
-      int ret = abiarg(&abiargs, &r2off, &ni, &nf, &ns, pty);
-      ret = patcharg(blk, curi, call, i, ret, &abiargs.p[first], r2off);
+      ABIArgDesc d = abiarg(&abiargs, &ni, &nf, &ns, pty);
+      int nabi = d.t == ADSTACK ? 0 : d.t == AISTACK ? -1 : d.nreg;
+      int ret = patcharg(blk, curi, call, i, nabi, &abiargs.p[first], d.stride);
       if (call->vararg == i) vararg = i2;
       i2 += ret;
    }
@@ -292,8 +294,7 @@ abi0_call(Function *fn, Instr *ins, Block *blk, int *curi, Ref retaddr) {
    assert(call->argstksiz == ns && "call stack frame too large :(");
    /* adjust return */
    if (call->ret.isagg) {
-      ins->cls = 0;
-      if (!nret) { /* hidden pointer argument */
+      if (rdesc.t == AIREG) {
          ins->cls = 0;
          if (!call->abiret[0].isstk) {
             /* the result location pointer is also returned by the callee, e.g. in x86 */
@@ -302,14 +303,14 @@ abi0_call(Function *fn, Instr *ins, Block *blk, int *curi, Ref retaddr) {
             /* even if this is not used, the register copy
              * must be emitted for the register allocator to know */
          }
-      } else { /* aggregate returned in regs */
+      } else {
+         assert(rdesc.t == ADREG);
          Ref r[2];
-         Instr ret2;
          assert(in_range(nret, 1, 2));
          ins->cls = call->abiret[0].ty.cls;
          r[0] = mkref(RTMP, ins - instrtab);
          if (nret == 2) {
-            ret2 = mkinstr1(Ocall2r, call->abiret[1].ty.cls, r[0]);
+            Instr ret2 = mkinstr1(Ocall2r, call->abiret[1].ty.cls, r[0]);
             r[1] = insertinstr(blk, ++*curi, ret2);
          }
          for (int i = 0; i < nret; ++i) {
@@ -317,7 +318,7 @@ abi0_call(Function *fn, Instr *ins, Block *blk, int *curi, Ref retaddr) {
             if (i == 0) {
                store.l = retaddr;
             } else {
-               Instr addr = mkinstr2(Oadd, KPTR, retaddr, mkref(RICON, call->r2off));
+               Instr addr = mkinstr2(Oadd, KPTR, retaddr, mkref(RICON, rdesc.stride));
                store.l = insertinstr(blk, ++*curi, addr);
             }
             store.r = r[i];
@@ -341,7 +342,7 @@ abi0(Function *fn) {
    ABIArgVec abiargs = VINIT(abiargsbuf, countof(abiargsbuf));
    int rvovar = -1;
    int ni = 0, nf = 0, ns = 0, istart = 0;
-   uchar r2off;
+   ABIArgDesc retdesc = {.Z=0};
    Block *blk;
    Ref sret = {0};
    Type retty = fn->retty;
@@ -352,8 +353,9 @@ abi0(Function *fn) {
    if (retty.t == TYVOID) {
       fn->nabiret = 0;
    } else {
-      fn->nabiret = abiret(fn->abiret, &abiargs, &r2off, &ni, mkirtype(retty));
-      if (!fn->nabiret && isagg(retty)) { /* ret agg by hidden pointer */
+      retdesc = abiret(fn->abiret, &abiargs, &ni, mkirtype(retty));
+      fn->nabiret = retdesc.t == ADREG ? retdesc.nreg : 0;
+      if (retdesc.t == AIREG) { /* ret agg by hidden pointer */
          Instr param = copyparam(fn, NULL, 0, abiargs.p[0]);
          sret = insertinstr(fn->entry, 0, param);
          ++istart;
@@ -369,9 +371,9 @@ abi0(Function *fn) {
    for (int i = 0, param = abiargs.n; i < nparam; ++i) {
       IRType pty = mkirtype(paramty[i]);
       int first = abiargs.n;
-      uchar r2off;
-      int ret = abiarg(&abiargs, &r2off, &ni, &nf, &ns, pty);
-      patchparam(fn, &istart, &param, pty.isagg ? pty.dat : -1, ret, &abiargs.p[first], r2off);
+      ABIArgDesc d = abiarg(&abiargs, &ni, &nf, &ns, pty);
+      int nabi = d.t == ADSTACK ? 0 : d.t == AISTACK ? -1 : d.nreg;
+      patchparam(fn, &istart, &param, pty.isagg ? pty.dat : -1, nabi, &abiargs.p[first], d.stride);
    }
    fn->abiarg = anewcopyn(fn->arena, ABIArg, abiargs.p, abiargs.n);
    fn->nabiarg = abiargs.n;
@@ -435,7 +437,7 @@ abi0(Function *fn) {
             deluse(blk, USERJUMP, *retv);
             Ref r[2];
             int curi = blk->ins.n;
-            load2regs(r, mkirtype(retty), *retv, fn->nabiret, fn->abiret, r2off, blk, &curi);
+            load2regs(r, mkirtype(retty), *retv, fn->nabiret, fn->abiret, retdesc.stride, blk, &curi);
             for (int i = 0; i < fn->nabiret; ++i) {
                retv[i] = r[i];
                adduse(blk, USERJUMP, r[i]);

@@ -92,90 +92,92 @@ stackargalign(IRType ty) {
    return ty.isagg ? MAX(typedata[ty.dat].align, 8) : MAX(cls2siz[ty.cls],8);
 }
 
-static int
-abiarg(int r[2], uchar cls[2], uchar *r2off, int *ni, int *nf, int *ns, IRType typ) {
+static ABIArgDesc
+abiarg(int *ni, int *nf, int *ns, IRType typ) {
    static const uchar intregs[] = { RDI, RSI, RDX, RCX, R8, R9 };
    enum { NINT = countof(intregs), NFLT = 8 };
 
+   ABIArgDesc d;
    if (!typ.isagg) {
       if (typ.cls == KF80) { /* X87 -> MEMORY */
-         r[0] = alignup(*ns, 16);
-         cls[0] = KF80;
-         *ns = r[0] + 16;
-         return 0;
-      } else if (kisflt(cls[0] = typ.cls) && *nf < NFLT) {
-         r[0] = XMM0 + (*nf)++;
-      } else if (kisint(cls[0]) && *ni < NINT) {
-         r[0] = intregs[(*ni)++];
+         d.t = ADSTACK, d.stk = alignup(*ns, 16);
+         *ns = d.stk + 16;
+         return d;
+      } else if (kisflt(d.cls[0] = typ.cls) && *nf < NFLT) {
+         d.reg[0] = XMM0 + (*nf)++;
+      } else if (kisint(d.cls[0]) && *ni < NINT) {
+         d.reg[0] = intregs[(*ni)++];
       } else {
-         r[0] = *ns;
+         d.t = ADSTACK, d.stk = *ns;
          *ns += 8;
-         return 0; /* MEMORY */
+         return d;
       }
-      return 1;
+      d.t = ADREG, d.nreg = 1;
+      return d;
    }
-   cls[0] = cls[1] = 0;
-   int ret = classify(cls, &typedata[typ.dat], /*off=*/0);
+   memset(&d, 0, sizeof d);
+   int ret = classify(d.cls, &typedata[typ.dat], /*off=*/0);
    if (!ret) { /*MEMORY*/
-      r[0] = alignup(*ns, stackargalign(typ));
-      *ns = r[0] + stackargsize(typ);
-      return 0;
+      d.t = ADSTACK, d.stk = alignup(*ns, stackargalign(typ));
+      *ns = d.stk + stackargsize(typ);
+      return d;
    }
    assert(ret <= 2);
    int ni_save = *ni, nf_save = *nf;
-   *r2off = 8;
    for (int i = 0; i < ret; ++i) {
-      assert(cls[i]);
-      if (kisflt(cls[i]) && *nf < NFLT)
-         r[i] = XMM0 + (*nf)++;
-      else if (kisint(cls[i]) && *ni < NINT)
-         r[i] = intregs[(*ni)++];
+      assert(d.cls[i]);
+      if (kisflt(d.cls[i]) && *nf < NFLT)
+         d.reg[i] = XMM0 + (*nf)++;
+      else if (kisint(d.cls[i]) && *ni < NINT)
+         d.reg[i] = intregs[(*ni)++];
       else { /* MEMORY */
          *ni = ni_save, *nf = nf_save;
-         r[0] = alignup(*ns, stackargalign(typ));
-         *ns = r[0] + stackargsize(typ);
-         r[1] = -1;
-         return cls[0] = cls[1] = 0;
+         d.t = ADSTACK, d.stk = alignup(*ns, stackargalign(typ));
+         *ns = d.stk + stackargsize(typ);
+         return d;
       }
    }
-   return ret;
+   d.t = ADREG, d.nreg = ret, d.stride = 8;
+   return d;
 }
 
-static int
-abiret(int r[2], uchar cls[2], uchar *r2off, int *ni, IRType typ) {
+static ABIArgDesc
+abiret(int *ni, IRType typ) {
+   ABIArgDesc d;
    if (!typ.isagg) {
-      if ((cls[0] = typ.cls) == KF80) *r = FP0;
-      else *r = kisflt(typ.cls) ? XMM0 : RAX;
-      return 1;
+      d.t = ADREG, d.nreg=1, d.cls[0] = typ.cls;
+      d.reg[0] = typ.cls == KF80 ? FP0 : kisflt(typ.cls) ? XMM0 : RAX;
+      return d;
    }
    const TypeData *td = &typedata[typ.dat];
    if (iscomplext(td->t) && type2cls[td->child.t] == KF80) {
-      *r2off = 16;
-      cls[0] = cls[1] = KF80;
-      r[0] = FP0, r[1] = FP1;
-      return 2;
+      d.t = ADREG, d.nreg = 2, d.stride = 16;
+      d.cls[0] = d.cls[1] = KF80;
+      d.reg[0] = FP0, d.reg[1] = FP1;
+      return d;
    }
 
-   cls[0] = cls[1] = 0;
-   int ret = classify(cls, td, 0);
+   memset(&d, 0, sizeof d);
+   int ret = classify(d.cls, td, 0);
    if (!ret) { /* MEMORY */
       assert(*ni == 0);
-      r[0] = RAX; /* on return should contain result location address */
-      r[1] = RDI; /* register for caller-owned result location argument */
+      d.t = AIREG;
+      d.reg[0] = RAX; /* on return should contain result location address */
+      d.reg[1] = RDI; /* register for caller-owned result location argument */
       ++*ni;
-      return 0;
+      return d;
    }
    assert(ret <= 2);
-   *r2off = 8;
+   d.t = ADREG, d.nreg = ret, d.stride = 8;
    for (int i = 0, ni = 0, nf = 0; i < ret; ++i) {
-      assert(cls[i]);
-      if (kisflt(cls[i])) /* SSE (XMM0, XMM1) */
-         r[i] = XMM0 + nf++;
-      else if (kisint(cls[i])) /* INTEGER (RAX, RDX) */
-         r[i] = ni++ == 0 ? RAX : RDX;
+      assert(d.cls[i]);
+      if (kisflt(d.cls[i])) /* SSE (XMM0, XMM1) */
+         d.reg[i] = XMM0 + nf++;
+      else if (kisint(d.cls[i])) /* INTEGER (RAX, RDX) */
+         d.reg[i] = ni++ == 0 ? RAX : RDX;
       else assert(0);
    }
-   return ret;
+   return d;
 }
 
 /* Layout of va_list:
@@ -290,18 +292,16 @@ vaarg_next_regs(Function *fn, Ref ap, enum irclass k, int n, Ref *roff) {
 
 static void
 vaarg(Function *fn, Block *blk, int *curi) {
-   int r[2];
-   uchar cls[2];
    int ni = 0, nf = 0, ns = 0;
-   uchar r2off;
    int var = blk->ins.p[*curi];
    Ref ap = instrtab[var].l;
    IRType ty = ref2type(instrtab[var].r);
 
    assert(instrtab[var].op == Ovaarg);
 
-   int ret = abiarg(r, cls, &r2off, &ni, &nf, &ns, ty);
-   if (ret >= 1) {
+   ABIArgDesc d = abiarg(&ni, &nf, &ns, ty);
+   if (d.t == ADREG) {
+      int ret = d.nreg;
       blk->ins.p[*curi] = newinstr(blk, (Instr){Onop});
       assert(ret <= 2 && ni+nf <= 2);
       Ref phi, args[2], t1, t2, roff[2], adr[2];
@@ -311,25 +311,25 @@ vaarg(Function *fn, Block *blk, int *curi) {
       Ref stktemp = NOREF;
       if (ret > 1 && nf)
          stktemp = addinstr(fn, mkalloca(stackargsize(ty), stackargalign(ty)));
-      t1 = vaarg_have_regs(fn, blk, curi, ap, cls[0], kisint(cls[0])?ni:nf, roff+0);
+      t1 = vaarg_have_regs(fn, blk, curi, ap, d.cls[0], kisint(d.cls[0])?ni:nf, roff+0);
       if (ni && nf) {
-         assert(ret == 2 && kisint(cls[0]) != kisint(cls[1]));
-         t2 = vaarg_have_regs(fn, blk, curi, ap, cls[1], kisint(cls[1])?ni:nf, roff+1);
+         assert(ret == 2 && kisint(d.cls[0]) != kisint(d.cls[1]));
+         t2 = vaarg_have_regs(fn, blk, curi, ap, d.cls[1], kisint(d.cls[1])?ni:nf, roff+1);
          t1 = insertinstr(blk, (*curi)++, mkinstr2(Oand, KI32, t1, t2));
       }
       putcondbranch(fn, t1, newblk(fn), newblk(fn));
       useblk(fn, blk->s1);
       { /* regs case */
-         adr[0] = vaarg_next_regs(fn, ap, cls[0], kisint(cls[0])?ni:nf, roff+0);
+         adr[0] = vaarg_next_regs(fn, ap, d.cls[0], kisint(d.cls[0])?ni:nf, roff+0);
          if (stktemp.bits) { /* need stack copy? */
             if (ni)
-               adr[1] = vaarg_next_regs(fn, ap, cls[1], kisint(cls[1])?ni:nf, roff+1);
+               adr[1] = vaarg_next_regs(fn, ap, d.cls[1], kisint(d.cls[1])?ni:nf, roff+1);
             else /* SSE regs always 16 bytes apart */
                adr[1] = irbinop(fn, Oadd, KPTR, adr[0], mkref(RICON, 16));
             for (int i = 0; i < 2; ++i) {
-               Ref s = irbinop(fn, Oadd, KPTR, stktemp, mkref(RICON, i*r2off));
-               Ref ld = addinstr(fn, mkinstr1(cls2load[cls[i]], cls[i], adr[i]));
-               addinstr(fn, mkinstr2(cls2store[cls[i]],0, s, ld));
+               Ref s = irbinop(fn, Oadd, KPTR, stktemp, mkref(RICON, i*d.stride));
+               Ref ld = addinstr(fn, mkinstr1(cls2load[d.cls[i]], d.cls[i], adr[i]));
+               addinstr(fn, mkinstr2(cls2store[d.cls[i]],0, s, ld));
             }
             args[0] = stktemp;
          } else {
@@ -352,17 +352,18 @@ vaarg(Function *fn, Block *blk, int *curi) {
       memcpy(phiargs(phi.i), args, sizeof args);
       if (!ty.isagg) {
          assert(ret == 1);
-         instrtab[var] = mkinstr1(cls2load[*cls], *cls, phi);
+         instrtab[var] = mkinstr1(cls2load[d.cls[0]], d.cls[0], phi);
       } else {
          instrtab[var] = mkinstr1(Ocopy, KPTR, phi);
       }
-   } else if (ret == 0 && *cls == KF80) {
-      Ref ptr = vaarg_stack(fn, blk, curi, ap, 16, 16);
-      instrtab[var] = mkinstr1(Oloadf80, KF80, ptr);
-   } else if (!ret) {
-      assert(ty.isagg);
+   } else if (d.t == ADSTACK) {
       Ref ptr = vaarg_stack(fn, blk, curi, ap, stackargsize(ty), stackargalign(ty));
-      instrtab[var] = mkinstr1(Ocopy, KPTR, ptr);
+      if (!ty.isagg && ty.cls == KF80) {
+         instrtab[var] = mkinstr1(Oloadf80, KF80, ptr);
+      } else {
+         assert(ty.isagg);
+         instrtab[var] = mkinstr1(Ocopy, KPTR, ptr);
+      }
    } else assert(!"unreachable");
    fn->prop &= ~FNUSE;
 }

@@ -5,7 +5,7 @@ enum reg {
 #define R(n) (R0+n)
    FP = R(29), LR = R(30), SP = R(31),
    V0,
-#define V(n) (V0+n)
+#define V(n) (V0+(n))
 };
 
 bool aarch64_logimm(uint *enc, enum irclass, u64int x);
