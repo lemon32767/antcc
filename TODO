@@ -1,6 +1,5 @@
 FRONTEND
 c atomics
-c va_arg 2reg structs
 cpp fix strify for str/chr with escapes (current #"\x00" -> "\0" bc rebuilt from parsed lit)
 c aarch64 soft f128 long double. probably want v128 ir class in the backend
 gnu cast to union
