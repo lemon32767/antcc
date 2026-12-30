@@ -49,9 +49,9 @@ of the backend for debugging.
 
 The backend performs the following main passes:
 
-  - ABI lowering (`ir_abi0.c`, `t_x86-64_sysv.c`): implements target calling
-    convention details, such as lowering structures being passed/returned by
-    value in registers or the stack.
+  - ABI lowering (`ir_abi0.c`, `t_x86-64_sysv.c`, `t_aarch64_aapcs.c`):
+    implements target calling convention details, such as lowering structures
+    being passed/returned by value in registers or the stack.
   - Intrinsics lowering (`ir_intrin.c`): lowers some intrinsics emitted by the
     frontend (currently just structcopy)
   - mem2reg (`ir_mem2reg.c`): lower stack slots into SSA temporaries. This is
@@ -72,13 +72,14 @@ The backend performs the following main passes:
 
   - Stack lowering (`ir_stack.c`): `alloca` instructions are deleted and
     corresponding stack slots replaced with calculated stack offsets.
-  - Instruction selection (`t_x86-64_isel.c`): architecture-specific
+  - Instruction selection (`t_*_isel.c`): architecture-specific
     instruction selection, addressing mode utilization, introduction of
     register constraints.
   - Register allocation (`ir_regalloc.c`): performs linear scan register
     allocation. A scratch register is reserved for operations with spilled
     temporaries.
-  - Code emission (`t_x86-64_emit.c`): binary code for the target architecture is
+  - (x86 only) Lower FPU pseudo-registers to FPU stack operations (`x87stackify`)
+  - Code emission (`t_*_emit.c`): binary code for the target architecture is
     emitted directly (not textual assembly). Relocations are deferred to the
     object file interface too.
   - Object file writing (`o_elf.c`): finally, all headers and sections are emitted according to the

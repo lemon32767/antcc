@@ -4,7 +4,7 @@ A list of **missing** standard C features:
   - trigraphs (deliberately left out)
 
 ## C99
-  - Proper `long double` support in platforms with extended floats (currently equivalent to `double`)
+  - IEEE binary128 `long double` in aarch64 targets
   - `<tgmath.h>` header
   - digraphs
   - Universal character names (`\uXXXX`, `\UXXXXXXXX`)
