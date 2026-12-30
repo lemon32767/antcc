@@ -816,8 +816,13 @@ Xvaprologue(uchar **pcode, Function *fn, Oper sav) {
    for (int i = 0; i < fn->nabiarg; ++i) {
       ABIArg abi = fn->abiarg[i];
       if (!abi.isstk) {
-         if (abi.reg >= V0) ++named_vr;
-         else ++named_gr;
+         if (abi.reg >= R0 && abi.reg <= R(7)) {
+            int n = abi.reg - R0 + 1;
+            if (n > named_gr) named_gr = n;
+         } else if (abi.reg >= V0 && abi.reg <= V(7)) {
+            int n = abi.reg - V0 + 1;
+            if (n > named_vr) named_vr = n;
+         }
       }
    }
    assert(sav.t == OMEM);

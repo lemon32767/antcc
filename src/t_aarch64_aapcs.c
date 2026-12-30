@@ -63,6 +63,11 @@ stackargalign(IRType ty) {
    return a <= 8 ? 8 : 16;
 }
 
+static inline int
+stackargsize(IRType ty) {
+   return ty.isagg ? alignup(typedata[ty.dat].siz, 8) : 8;
+}
+
 static ABIArgDesc
 abiarg(int *ni, int *nf, int *ns, IRType typ) {
    enum { NINT = 8, NFLT = 8 };
@@ -107,6 +112,8 @@ abiarg(int *ni, int *nf, int *ns, IRType typ) {
          *nf = NFLT;
       }
    } else { /* Composite Type <= 16 bytes */
+      if (stackargalign(typ) > 8)
+         *ni += *ni & 1;
       n = 1 + (tsiz > 8);
       if (n <= NINT - *ni) {
          d.t = ADREG, d.nreg = n, d.stride = cls2siz[k];
@@ -121,8 +128,8 @@ abiarg(int *ni, int *nf, int *ns, IRType typ) {
       }
    }
    d.t = ADSTACK;
-   d.stk = *ns;
-   *ns = alignup(*ns + tsiz, stackargalign(typ));
+   d.stk = alignup(*ns, stackargalign(typ));
+   *ns = d.stk + stackargsize(typ);
    return d;
 }
 
@@ -171,10 +178,15 @@ vastart(Function *fn, Block *blk, int *curi) {
    for (int i = 0; i < fn->nabiarg; ++i) {
       ABIArg abi = fn->abiarg[i];
       if (!abi.isstk) {
-         if (abi.reg >= V0) ++named_vr;
-         else ++named_gr;
+         if (in_range(abi.reg, R0, R(7))) {
+            int n = abi.reg - R0 + 1;
+            if (n > named_gr) named_gr = n;
+         } else if (abi.reg >= V0) {
+            int n = abi.reg - V0 + 1;
+            if (n > named_vr) named_vr = n;
+         }
       } else {
-         named_stk = abi.stk + 8;
+         named_stk = abi.stk + stackargsize(abi.ty);
       }
    }
    int grtop = (8-named_gr)*8;
@@ -210,75 +222,99 @@ vastart(Function *fn, Block *blk, int *curi) {
    *curi = i-1;
 }
 
+static Ref
+vaarg_stack(Function *fn, Ref ap, IRType ty, bool indirect) {
+   Ref arg = addinstr(fn, mkinstr1(Oloadi64, KPTR, ap));
+   if (indirect) {
+      addinstr(fn, mkinstr2(Ostorei64, 0, ap, irbinop(fn, Oadd, KPTR, arg, mkintcon(KPTR, 8))));
+      Ref ptr = addinstr(fn, mkinstr1(Oloadi64, KPTR, arg));
+      return ptr;
+   }
+   if (stackargalign(ty) > 8) {
+      /* arg = arg+15 & -16  (round up) */
+      arg = irbinop(fn, Oand, KPTR,
+               irbinop(fn, Oadd, KPTR, arg, mkintcon(KPTR, 15)), mkintcon(KPTR, -16));
+   }
+   addinstr(fn, mkinstr2(Ostorei64, 0, ap,
+         irbinop(fn, Oadd, KPTR, arg, mkintcon(KPTR, stackargsize(ty)))));
+   return arg;
+}
+
 static void
 vaarg(Function *fn, Block *blk, int *curi) {
    int ngr = 0, nvr = 0, nstk = 0;
    int var = blk->ins.p[*curi];
    Ref ap = instrtab[var].l;
    IRType ty = ref2type(instrtab[var].r);
-   uint typsiz = ty.isagg ? typedata[ty.dat].siz : 8;
 
    assert(instrtab[var].op == Ovaarg);
    blk->ins.p[*curi] = newinstr(blk, (Instr){Onop});
    ABIArgDesc d = abiarg(&ngr, &nvr, &nstk, ty);
 
    /* https://github.com/ARM-software/abi-aa/blob/2025Q4/aapcs64/aapcs64.rst#144the-va_arg-macro */
+   assert(d.t == ADREG || d.t == AIREG);
+   assert((ngr > 0) ^ (nvr > 0)); /* either all GRs or all VRs (HFA) */
    int regwidth = nvr ? 16 : 8,
        xr_offs_off = nvr ? VL_VR_OFFS_OFF : VL_GR_OFFS_OFF,
        xr_top_off = nvr ? VL_VR_TOP_OFF : VL_GR_TOP_OFF;
-   Ref poffs, tmp, offs, args[2];
+   Ref poffs, tmp, offs, args[2], stktemp = NOREF;
    Block *end, *on_stack, *regsave1;
-   if (d.t == ADREG || d.t == AIREG) { /* uses regs. not HFA */
-      assert((ngr > 0) ^ (nvr > 0)); /* either all GRs or all VRs */
-      int nreg = ngr | nvr;
-      end = blksplitafter(fn, blk, *curi);
-      blk->jmp.t = 0;
-      end->npred = 0;
-      useblk(fn, blk);
-      poffs = irbinop(fn, Oadd, KPTR, ap, mkref(RICON, xr_offs_off));
-      offs = addinstr(fn, mkinstr1(Oloads32, KI32, poffs)); /* offs = ap->Xr_offs */
-      tmp = irbinop(fn, Olth, KI32, offs, ZEROREF); /* reg save area empty? */
-      putcondbranch(fn, tmp, newblk(fn), on_stack = newblk(fn));
-      useblk(fn, blk->s1);
-      /* XXX alignof > 8 */
-      tmp = irbinop(fn, Oadd, KI32, offs, mkref(RICON, nreg*regwidth)); /* offs + nreg*W */
+   end = blksplitafter(fn, blk, *curi);
+   blk->jmp.t = 0;
+   end->npred = 0;
+   useblk(fn, blk);
+   if (d.t == ADREG && nvr > 1 && d.stride != 16)
+      stktemp = addinstr(fn, mkalloca(stackargsize(ty), stackargalign(ty)));
+   poffs = irbinop(fn, Oadd, KPTR, ap, mkref(RICON, xr_offs_off));
+   offs = addinstr(fn, mkinstr1(Oloads32, KI32, poffs)); /* offs = ap->Xr_offs */
+   tmp = irbinop(fn, Olth, KI32, offs, ZEROREF); /* reg save area empty? */
+   putcondbranch(fn, tmp, newblk(fn), on_stack = newblk(fn));
+   useblk(fn, blk->s1);
+   {
+      if (d.t == ADREG && ngr && stackargalign(ty) > 8) {
+         /* offs = offs+15 & -16  (round up) */
+         offs = irbinop(fn, Oand, KI32, irbinop(fn, Oadd, KI32, offs, mkref(RICON, 15)), mkref(RICON, -16));
+      }
+      tmp = irbinop(fn, Oadd, KI32, offs, mkref(RICON, d.nreg*regwidth)); /* offs + nreg*W */
       addinstr(fn, mkinstr2(Ostorei32, 0, poffs, tmp));
       tmp = irbinop(fn, Ogth, KI32, tmp, ZEROREF);
       putcondbranch(fn, tmp, on_stack, regsave1 = newblk(fn)); /* overflowed reg save area? */
-      useblk(fn, regsave1);
-      /* XXX big endian */
+   }
+   useblk(fn, regsave1);
+   {
       tmp = irbinop(fn, Oadd, KPTR, ap, mkref(RICON, xr_top_off));
       tmp = addinstr(fn, mkinstr1(Oloadi64, KPTR, tmp));
       tmp = irbinop(fn, Oadd, KPTR, tmp, irunop(fn, Oexts32, KI64, offs)); /* ap->Xr_top + offs */
-      args[0] = tmp;
+      if (d.t == AIREG) { /* aggregate passed by pointer */
+         args[0] = addinstr(fn, mkinstr1(Oloadi64, KPTR, tmp));
+      } else if (!stktemp.bits) {
+         args[0] = tmp;
+      } else {
+         for (int i = 0; i < nvr; ++i) {
+            Ref src = irbinop(fn, Oadd, KPTR, tmp, mkref(RICON, 16*i));
+            Ref el = addinstr(fn, mkinstr1(cls2load[d.cls[i]], d.cls[i], src));
+            Ref dst = irbinop(fn, Oadd, KPTR, stktemp, mkref(RICON, d.stride*i));
+            addinstr(fn, mkinstr2(cls2store[d.cls[i]], 0, dst, el));
+         }
+         args[0] = stktemp;
+      }
       putbranch(fn, end);
-   } else {
-      assert(ty.isagg);
-      Type typ = mktype(typedata[ty.dat].t, .dat = ty.dat);
-      fatal(NULL, "NYI: va_arg for '%ty' (#gr=%d,#vr=%d,#stk=%d)", typ, ngr, nvr, nstk);
    }
    useblk(fn, on_stack);
-   {
-      Ref arg = addinstr(fn, mkinstr1(Oloadi64, KPTR, ap));
-      /* XXX alignof > 8 */
-      tmp = irbinop(fn, Oadd, KPTR, arg, mkintcon(KPTR, typsiz + 7));
-      tmp = irbinop(fn, Oand, KPTR, tmp, mkintcon(KPTR, -8));
-      addinstr(fn, mkinstr2(Ostorei64, 0, ap, tmp)); /* ap->stack = (arg + sizeof(type)+7) & -8 */
-      args[1] = arg;
-      putbranch(fn, end);
-   }
+   args[1] = vaarg_stack(fn, ap, ty, d.t == AIREG);
+   putbranch(fn, end);
    assert(end->npred == 2);
    vinsert(&end->ins, 0, var);
    Ref phi = insertphi(end, KPTR);
    memcpy(phiargs(phi.i), args, sizeof args);
-   fn->prop &= ~FNUSE;
    if (!ty.isagg) {
       /* *(type *)arg */
       assert(d.t == ADREG);
-      instrtab[var] = mkinstr1(cls2load[d.cls[0]], d.cls[0], phi);
+      instrtab[var] = mkinstr1(cls2load[*d.cls], *d.cls, phi);
    } else {
       instrtab[var] = mkinstr1(Ocopy, KPTR, phi);
    }
+   fn->prop &= ~FNUSE;
 }
 
 static const char aarch64_rnames[][6] = {
