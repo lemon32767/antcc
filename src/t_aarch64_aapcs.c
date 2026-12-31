@@ -32,6 +32,7 @@ cls_hfa(enum typetag *hfa_t, const TypeData *td) {
    if (iscomplext(td->t))
       return hfa_scalar(hfa_t, td->child);
    assert(isaggt(td->t));
+   if (!td->nmemb || td->siz < 4) return 0;
    for (int i = 0; i < td->nmemb; ++i) {
       FieldData *fld = &td->fld[i].f;
       if (fld->bitf && !fld->bitsiz) continue;
@@ -47,14 +48,18 @@ cls_hfa(enum typetag *hfa_t, const TypeData *td) {
             return 0;
       }
    }
-   return 1;
+   assert(in_range(*hfa_t, TYFLOAT, TYDOUBLE));
+   int ksz = targ_primsizes[*hfa_t];
+   return (td->siz & (ksz-1)) == 0 && td->siz <= ksz*4;
 }
 
 static enum irclass
 classify(const TypeData *td) {
-   if (td->siz > 16) return 0;
+   if (td->siz > 4*8) return 0;
    enum typetag hfa_t = 0;
-   return cls_hfa(&hfa_t, td) ? type2cls[hfa_t] : (td->siz > 4 ? KI64 : KI32);
+   if (cls_hfa(&hfa_t, td)) return type2cls[hfa_t];
+   if (td->siz > 16) return 0;
+   return td->siz > 4 ? KI64 : KI32;
 }
 
 static inline int
@@ -99,9 +104,8 @@ abiarg(int *ni, int *nf, int *ns, IRType typ) {
    }
    int n;
    uint tsiz = typedata[typ.dat].siz;
-   if (kisflt(k)) { /* HFAA ([1..4]f32 or [1..2]f64) */
+   if (kisflt(k)) { /* HFAA ([1..4]f32 or [1..4]f64) */
       n = tsiz / cls2siz[k];
-      assert(n <= 2 && "oops");
       if (n <= NFLT - *nf) {
          d.t = ADREG, d.nreg = n, d.stride = cls2siz[k];
          for (int i = 0; i < n; ++i)
@@ -143,8 +147,10 @@ abiret(int *_ni, IRType typ) {
    }
    int ni = 0, nf = 0, ns = 0;
    d = abiarg(&ni, &nf, &ns, typ);
-   if (d.t == ADREG) /* in regs */
+   if (d.t == ADREG) { /* in regs */
+      assert(d.nreg <= 2 && "oops");
       return d;
+   }
    /* caller-allocated result address in x8 */
    d.t = AIREG, *d.cls = KPTR, d.reg[0] = -1, d.reg[1] = R(8);
    return d;

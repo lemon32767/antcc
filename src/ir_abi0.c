@@ -82,7 +82,7 @@ copyparam(Function *fn, int *curi, int param, ABIArg abi) {
 }
 
 static void
-patchparam(Function *fn, int *curi, int *param, int tydat, int nabi, ABIArg abi[2], uchar stride) {
+patchparam(Function *fn, int *curi, int *param, int tydat, int nabi, ABIArg abi[MAXABIARGREGS], uchar stride) {
    Block *blk = fn->entry;
 
    for (; *curi < blk->ins.n; ++*curi) {
@@ -96,47 +96,41 @@ patchparam(Function *fn, int *curi, int *param, int tydat, int nabi, ABIArg abi[
          *ins = copyparam(fn, curi, *param, abi[0]);
          if (ins->l.t == RTMP)
             adduse(blk, ins - instrtab, ins->l);
+         ++*param;
       } else { /* aggregate in registers, materialize */
          assert(nabi >= 1);
-         Ref alloc, r[2];
-         Instr st;
-         const TypeData *td;
-         uint nalloc;
-         uint align;
 
          assert(tydat >= 0);
-         td = &typedata[tydat];
-         assert(td->siz <= 16 && td->align <= 16);
-         align = td->siz <= 4 ? 4 : alignup(td->align, 8);
-         nalloc = td->siz/align + (td->siz%align != 0);
-         *ins = mkinstr1(Oalloca1 + ilog2(align), KPTR, mkref(RICON, nalloc));
-         alloc = mkref(RTMP, ins - instrtab);
-         r[0] = insertinstr(blk, ++*curi, copyparam(fn, NULL, *param, abi[0]));
-         if (nabi > 1)
-            r[1] = insertinstr(blk, ++*curi, copyparam(fn, NULL, ++*param, abi[1]));
+         const TypeData *td = &typedata[tydat];
+         assert(td->align <= 16);
+         uint align = td->siz <= 4 ? 4 : alignup(td->align, 8);
+         *ins = mkalloca(td->siz, align);
+         Ref alloc = mkref(RTMP, ins - instrtab),
+             r[MAXABIARGREGS];
+         for (int i = 0; i < nabi; ++i, ++*param)
+            r[i] = insertinstr(blk, ++*curi, copyparam(fn, NULL, *param, abi[i]));
          /* transform
           *  %x = param %p
           * into
           *  %x = alloca...
           *  store* %x, %a
           *  store* %x + N, %b
+          *  ...
           */
-         st = mkinstr2(cls2store[abi[0].ty.isagg ? KPTR : abi[0].ty.cls], 0, alloc, r[0]);
-         insertinstr(blk, ++*curi, st);
-         if (nabi > 1) {
-            Instr tmp = mkinstr2(Oadd, KPTR, alloc, mkref(RICON, stride));
-            st = mkinstr2(cls2store[abi[1].ty.cls], 0, insertinstr(blk, ++*curi, tmp), r[1]);
-            insertinstr(blk, ++*curi, st);
+         for (int i = 0; i < nabi; ++i) {
+            Instr offst = mkinstr2(Oadd, KPTR, alloc, mkref(RICON, stride*i));
+            Ref dst = !i ? alloc : insertinstr(blk, ++*curi, offst);
+            insertinstr(blk, ++*curi,
+                  mkinstr2(cls2store[abi[i].ty.isagg ? KPTR : abi[i].ty.cls], 0, dst, r[i]));
          }
       }
-      ++*param;
       ++*curi;
       break;
    }
 }
 
 static void
-load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar stride, Block *blk, int *curi) {
+load2regs(Ref out[], IRType typ, Ref src, int nabi, ABIArg abi[], uchar stride, Block *blk, int *curi) {
    uint align = typedata[typ.dat].align;
    uint siz = typedata[typ.dat].siz;
    if (src.t == RTMP && oisalloca(instrtab[src.i].op)) {
@@ -154,10 +148,9 @@ load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar stride
       for (int i = 0; i < nabi; ++i) {
          Instr ins = {0};
          ins.op = cls2load[ins.cls = abi[i].ty.cls];
-         if (i == 0)
-            ins.l = src;
+         if (i == 0) ins.l = src;
          else {
-            Instr adr = mkinstr2(Oadd, KPTR, src, mkref(RICON, stride));
+            Instr adr = mkinstr2(Oadd, KPTR, src, mkref(RICON, stride*i));
             ins.l = insertinstr(blk, (*curi)++, adr);
          }
          out[i] = insertinstr(blk, (*curi)++, ins);
@@ -192,7 +185,7 @@ load2regs(Ref out[2], IRType typ, Ref src, int nabi, ABIArg abi[2], uchar stride
 
 static int
 patcharg(Block *blk, int *icall, IRCall *call,
-         int argidx, int nabi, ABIArg abi[2], uchar stride) {
+         int argidx, int nabi, ABIArg abi[MAXABIARGREGS], uchar stride) {
    int arginst = *icall - (call->narg - argidx);
    Instr *arg = &instrtab[blk->ins.p[arginst]];
    assert(arg->op == Oarg && arg->l.t == RTYPE);
@@ -226,7 +219,7 @@ patcharg(Block *blk, int *icall, IRCall *call,
          return 1;
       } else { /* aggregate in registers */
          assert(nabi > 0);
-         Ref r[2];
+         Ref r[MAXABIARGREGS];
          IRType typ = ref2type(arg->l);
          delinstr(blk, arginst);
          load2regs(r, typ, arg->r, nabi, abi, stride, blk, &arginst);
@@ -435,7 +428,7 @@ abi0(Function *fn) {
          Ref *retv = &blk->jmp.arg[0];
          if (fn->nabiret) { /* aggregate return in register(s) */
             deluse(blk, USERJUMP, *retv);
-            Ref r[2];
+            Ref r[MAXABIARGREGS];
             int curi = blk->ins.n;
             load2regs(r, mkirtype(retty), *retv, fn->nabiret, fn->abiret, retdesc.stride, blk, &curi);
             for (int i = 0; i < fn->nabiret; ++i) {

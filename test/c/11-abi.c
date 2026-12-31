@@ -3,6 +3,7 @@
 : 10, 20
 1.000000 2.000000 3.000000 {4.000000,5.000000} -0.000000(80000000h) 99.000000
 : -1.000000
+10.6 111
 */
 
 #include <stdio.h>
@@ -30,10 +31,17 @@ struct hs g(float a, float b, float c, struct f2 d, union fi e, double q, double
    return (struct hs){-1.0f};
 }
 
+struct f4 {float a[4];};
+float f4sum(struct f4 x) { return x.a[0]+x.a[1]+x.a[2]+x.a[3]; }
+struct d3 {double a[3];};
+double d3sum(struct d3 x) { return x.a[0]+x.a[1]+x.a[2]; }
+
 int main() {
    struct ll a = f(1,2,(struct l){3},4,5,6, NULL, (struct x){9}, "abcdef");
    printf(": %ld, %ld\n", a.a, a.b);
    struct hs h = g(1.0f, 2.0, 3.0f, (struct f2){4.0,5.0}, (union fi){-0.0f}, 0,0,0, 99.f);
    printf(": %f\n", h.x[0]);
+   printf("%g ", f4sum((struct f4){1.0f,2.1f,3.2f,4.3f}));
+   printf("%g\n", d3sum((struct d3){1.0,10.0,100.0}));
 }
 

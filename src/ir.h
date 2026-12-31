@@ -234,7 +234,7 @@ typedef struct Function {
 
 #define FREQUIRE(_prop) assert((fn->prop & (_prop)) == (_prop) && "preconditions not met")
 
-enum { MAXABIARGREGS = 2 };
+enum { MAXABIARGREGS = 4 };
 enum abiargdesc {
    ADREG, ADSTACK, /* direct (by-value) */
    AIREG, AISTACK, /* indirect (by-pointer) */
