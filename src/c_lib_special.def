@@ -1,0 +1,6 @@
+_(setjmp,      TYINT, TYPTR)
+_(sigsetjmp,   TYINT, TYPTR, TYINT)
+_(_setjmp,     TYINT, TYPTR)
+_(_sigsetjmp,  TYINT, TYPTR, TYINT)
+_(__sigsetjmp, TYINT, TYPTR, TYINT)
+

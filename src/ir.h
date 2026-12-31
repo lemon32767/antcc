@@ -229,6 +229,7 @@ typedef struct Function {
    int stksiz;
    ushort nabiarg, nabiret;
    uchar symflags;
+   bool resumable; /* calls a returns_twice function like setjmp */
    bool isleaf;
    uchar inlhint; /* enum inlinehint */
    regset regusage;

@@ -191,7 +191,7 @@ void free(void *);
 typedef const struct {char c;} *internstr;
 internstr internn(const char *, uint);
 #define intern(s) internn(s, 0)
-#define _intern_tag(s) (*(uchar *)&(s)[-1].c)
+#define _intern_tag(s) (*(schar *)&(s)[-1].c)
 
 /* growable buffer that stores its capacity in the allocated memory */
 #define xbnew_(n) (void *)(1 + (size_t *)xcalloc(sizeof(size_t) + (n)))

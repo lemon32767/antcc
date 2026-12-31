@@ -1094,6 +1094,7 @@ canusememoper(Instr *ins, Ref *r) {
 
 static bool
 cantco(RegAlloc *ra, Block *blk, Instr *ins) {
+   if (ra->fn->resumable) return 0;
    IRCall *call = &calltab.p[ins->r.i];
    /* the caller fn no stack usage requirement is due to local stack frame (allocas) that
     * can be used by the callee.. basically need escape analysis for that */

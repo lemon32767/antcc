@@ -2297,7 +2297,7 @@ identkeyword(Token *tk) {
 
    assert(tk->t == TKIDENT);
    int tag = _intern_tag(tk->name);
-   if (tag) {
+   if (tag > 0) {
       struct Kw *kw = &kwtab[tag - 1].kw;
       tk->t = kw->t;
       tk->extwarn = kw->ext;

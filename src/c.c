@@ -197,8 +197,53 @@ mergeattr(Attrs *to, const Attrs *src) {
    else assert(!src->visib || src->visib == to->visib);
 }
 
+enum specialfunc {
+   LIBFNxxx = 0,
+#define _(name, ...) LIBFN##name,
+#include "c_lib_special.def"
+#undef _
+};
+
+static void
+applyspecial(Decl *decl) {
+   if (decl->scls != SCEXTERN || decl->ty.t != TYFUNC || !decl->sym) return;
+   static struct sfn { const char *name; uchar rett, argt[5]; } sfns[] = {
+#define _(name, r, ...) {#name, r, {__VA_ARGS__}},
+#include "c_lib_special.def"
+   };
+   static bool init;
+   if (!init) { init = 1;
+      for (int i = 0; i < countof(sfns); ++i) {
+         internstr s = intern(sfns[i].name);
+         assert(!_intern_tag(s));
+         _intern_tag(s) = -i - 1;
+      }
+   }
+   /* look up */
+   int s = -_intern_tag(decl->sym), i;
+   if ((uint)s-1u >= countof(sfns)) return;
+   struct sfn *sfn = &sfns[s-1];
+   /* check fn type ~match */
+   const TypeData *td = &typedata[decl->ty.dat];
+   if (!td->kandr) {
+      if (td->ret.t != sfn->rett) return;
+      if (td->nmemb > countof(sfns->argt)) return;
+      for (i = 0; i < td->nmemb; ++i)
+         if (td->param[i].t != sfn->argt[i]) return;
+      if (i < countof(sfn->argt) && sfn->argt[i] != 0) return;
+   }
+   /* apply */
+   switch ((enum specialfunc)s) { case 0: assert(0);
+   case LIBFNsetjmp: case LIBFNsigsetjmp: case LIBFN_setjmp:
+   case LIBFN_sigsetjmp: case LIBFN__sigsetjmp:
+      setattr(&decl->attr, ATTRreturns_twice);
+      break;
+   }
+}
+
 static int
 putdecl(CComp *cm, Decl *decl) {
+   applyspecial(decl);
    if (decl->name) for (Env *env = cm->env; env; env = env->up) {
       Decl *old;
       if (!env->up) {
@@ -1122,7 +1167,11 @@ static Expr initializer(CComp *, Type *ty, uint align, enum evalmode ev,
                         enum symflags, enum qualifier qual, internstr name);
 static void block(CComp *, Ref *stmtexprval, Type *stmtexprty);
 
-static internstr istr__func__, istr_main, istr_memset;
+#define STATIC_ISTRS(_) _(__func__) _(main) _(memset)
+#define DECL_ISTR(x) static internstr istr_##x;
+STATIC_ISTRS(DECL_ISTR)
+#undef DECL_ISTR
+
 static internstr mkhiddensym(const char *fnname, const char *name, int id);
 
 static uint declalign(const Decl *d);
@@ -1297,7 +1346,7 @@ Unary:
             /* hack: treat these identifiers as __func__ synonym to support the GNU extension */
             if (ccopt.pedant)
                warn(&tk.span, "%'tk is a GNU extension", &tk);
-            decl = finddecl(cm, istr__func__);
+            decl = finddecl(cm, istr___func__);
             assert(decl && decl->scls == SCSTATIC);
             goto Sym;
          } else if (ctx == EATTRARG && nunop == 0 && (peek(cm, NULL) == ',' || peek(cm, NULL) == ')')) {
@@ -1321,7 +1370,7 @@ Unary:
       } else if (decl->isenumconst) {
          ex = mkexpr(ENUMLIT, tk.span, decl->ty, .i = decl->value);
       } else Sym: {
-         if (decl->name == istr__func__ && decl->isbuiltin) { /* lazy __func__ */
+         if (decl->name == istr___func__ && decl->isbuiltin) { /* lazy __func__ */
             internstr fnname = decl->sym;
             decl->isbuiltin = 0;
             decl->sym = mkhiddensym(&fnname->c, "__func__", 1);
@@ -4266,9 +4315,14 @@ compilecall(Function *fn, const Expr *ex) {
    vfree(&insns);
    ins.r = mkcallarg(mkirtype(ex->ty), ex->narg, td->variadic ? td->nmemb : td->kandr ? 0 : -1);
    Ref r = addinstr(fn, ins);
-   if (sub[0].t == ESYM && hasattr(&declsbuf.p[sub[0].decl].attr, ATTRnoreturn)) {
-      /* trap if noreturn func returns */
-      puttrap(fn), r = UNDREF;
+   if (sub[0].t == ESYM) {
+      const Decl *d = &declsbuf.p[sub[0].decl];
+      if (hasattr(&d->attr, ATTRnoreturn)) {
+         /* trap if noreturn func returns */
+         puttrap(fn), r = UNDREF;
+      }
+      if (hasattr(&d->attr, ATTRreturns_twice))
+         fn->resumable = 1;
    }
    return r;
 }
@@ -5594,7 +5648,7 @@ functionbody(CComp *cm, Function *fn) {
    /* put __func__, though its data is generated lazily the first time it is encountered */
    putdecl(cm, &(Decl) {
       .ty = mkarrtype(mktype(TYCHAR), QCONST, strlen(&fn->name->c) + 1), .qual = QCONST,
-      .name = istr__func__, .scls = SCSTATIC, .span = (peek(cm, &tk), tk.span),
+      .name = istr___func__, .scls = SCSTATIC, .span = (peek(cm, &tk), tk.span),
       .isbuiltin = 1, .sym = fn->name,
    });
 
@@ -5771,9 +5825,8 @@ docomp(CComp *cm) {
    static Env toplevel;
    Token tk[1];
 
-   istr__func__ = intern("__func__");
-   istr_main = intern("main");
-   istr_memset = intern("memset");
+#define INIT_ISTR(x) istr_##x = intern(#x);
+STATIC_ISTRS(INIT_ISTR)
    if (!cm->env) {
       vinit(&declsbuf, NULL, 1<<10);
       pmap_init(&tldeclmap, 1<<8);

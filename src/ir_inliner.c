@@ -6,6 +6,7 @@ typedef struct SavedFunc {
    struct SavedFunc *next;
    internstr name;
    bool emitted;
+   bool resumable;
    uchar symflags;
    uchar inlhint;
    uint ninstrtab, ncontab, ncalltab, nphitab;
@@ -76,6 +77,7 @@ maybeinlinee(Function *fn) {
    if (isinlinedef(fn))
       goto Save;
 
+   if (fn->resumable) return 0;
    if (fn->inlhint & FNINLNEVER) return 0;
    if (!(fn->inlhint & (FNINLC|FNINLALWAYS)) && ccopt.o < OPT1) return 0;
    if (ninstrtab - nfreeinstr > MAXINLFNNINS || fn->nblk > MAXINLFNNBLK)
@@ -95,6 +97,7 @@ Save:
    SavedFunc *sv = anewz(&savearena, SavedFunc);
    sv->name = fn->name;
    sv->symflags = fn->symflags;
+   sv->resumable = fn->resumable;
    sv->inlhint = fn->inlhint;
    sv->fnty = fn->fnty, sv->retty = fn->retty;
    if (fn->abiarg)
@@ -154,6 +157,7 @@ Save:
 
 static bool
 shouldinline(SavedFunc *sv, Block *blk, IRCall *call, int curi) {
+   if (sv->resumable) return 0;
    if (sv->nabiarg != call->narg || call->vararg != -1) return 0;
    if (call->narg > 0 && memcmp(sv->abiarg, call->abiarg, sizeof *sv->abiarg * sv->nabiarg) != 0)
       return 0;
@@ -491,7 +495,7 @@ static Function
 rematerialize(Arena **arena, internstr name, SavedFunc *sv) {
    Function fn = { arena, .name = name, .symflags = sv->symflags, .fnty = sv->fnty,
       .retty = sv->retty, .abiarg = sv->abiarg, .nabiarg = sv->nabiarg,
-      .nabiret = sv->nabiret,
+      .nabiret = sv->nabiret, .resumable = sv->resumable
    };
    memcpy(fn.abiret, sv->abiret, sizeof *fn.abiret * fn.nabiret);
    irinit(&fn);
