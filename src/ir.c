@@ -399,7 +399,7 @@ freeblk(Function *fn, Block *blk) {
          if (ins->l.t == RTMP) deluse(blk, ui, ins->l);
          if (ins->r.t == RTMP) deluse(blk, ui, ins->r);
       }
-      for (int i = 0; i < 2; ++i) {
+      for (int i = 0; i < blk->jmp.narg; ++i) {
          if (blk->jmp.arg[i].t == RTMP) deluse(blk, USERJUMP, blk->jmp.arg[i]);
       }
    }
@@ -465,6 +465,7 @@ blksplitafter(Function *fn, Block *blk, int idx) {
    }
    new->jmp = blk->jmp;
    blk->jmp.t = Jb;
+   blk->jmp.narg = 0;
    memset(blk->jmp.arg, 0, sizeof blk->jmp.arg);
    for (int i = 0; i < 2; ++i) {
       Block *s = (&blk->s1)[i];
@@ -561,8 +562,8 @@ filluses(Function *fn) {
          for (int i = 0; i < opnoper[instrtab[ins].op]; ++i)
             adduse(blk, ins, instrtab[ins].oper[i]);
       }
-      adduse(blk, USERJUMP, blk->jmp.arg[0]);
-      adduse(blk, USERJUMP, blk->jmp.arg[1]);
+      for (int i = 0; i < blk->jmp.narg; ++i)
+         adduse(blk, USERJUMP, blk->jmp.arg[i]);
    } while ((blk = blk->lnext) != fn->entry);
 
    fn->prop |= FNUSE;
@@ -580,6 +581,7 @@ inschoper(Block *b, Instr *ins, int i, Ref r) {
 
 int
 newinstr(Block *at, Instr ins) {
+   assert(in_range(ins.op, 1, NOPER-1));
    int new = allocinstr();
    instrtab[new] = ins;
    if (at) {
@@ -653,7 +655,7 @@ replcuses(Ref from, Ref to, Block *at, enum replcusesmode m) {
       bool isphi = 0;
       if (use->u == USERJUMP) {
          u = &use->blk->jmp.arg[0];
-         n = 2;
+         n = use->blk->jmp.narg;
       } else if (!instrtab[use->u].op) { /* dead */
          continue;
       } else if (instrtab[use->u].op == Ophi) {

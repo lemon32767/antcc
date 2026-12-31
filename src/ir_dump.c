@@ -303,13 +303,12 @@ dumpblk(Function *fn, Block *blk) {
    if (prinums)
       bfmt(out, "%-4d", blk->inumstart + 1 + i);
    bfmt(out, "    "HKWD"%s"H" ", jnames[blk->jmp.t]);
-   if (blk->jmp.t == Jret && blk->jmp.arg[0].bits && !fn->nabiret && (isagg(fn->retty) || iscomplex(fn->retty))) {
+   if (blk->jmp.t == Jret && blk->jmp.arg[0].bits && !fn->abiret[0].k && (isagg(fn->retty) || iscomplex(fn->retty))) {
       /* un-lowered struct return */
       dumpref1(0, mktyperef(mkirtype(fn->retty)));
       bfmt(out, " ");
    }
-   for (i = 0; i < 2; ++i) {
-      if (!blk->jmp.arg[i].bits) break;
+   for (i = 0; i < blk->jmp.narg; ++i) {
       if (i > 0) bfmt(out, ", ");
       dumpref1(0, blk->jmp.arg[i]);
    }
@@ -342,9 +341,9 @@ irdump(Function *fn) {
       }
       bfmt(out, ")");
       if (fn->retty.t != TYVOID) {
-         bfmt(out, " -> %s", mctarg->rnames[fn->abiret[0].reg]);
-         if (fn->nabiret > 1)
-            bfmt(out, ", %s", mctarg->rnames[fn->abiret[1].reg]);
+         bfmt(out, " -> %s", mctarg->rnames[fn->abiret[0].r]);
+         for (int i = 1; i < fn->nabiret; ++i)
+            bfmt(out, ", %s", mctarg->rnames[fn->abiret[i].r]);
       }
       bfmt(out, "\n");
    }

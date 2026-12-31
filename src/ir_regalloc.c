@@ -570,7 +570,8 @@ buildintervals(RegAlloc *ra) {
 
       /* for each operation op of b in reverse order do */
       Instr *ins = NULL;
-      Ref queue[8] = { blk->jmp.arg[0], blk->jmp.arg[1] };
+      Ref queue[8];
+      memcpy(queue, blk->jmp.arg, sizeof *queue * blk->jmp.narg);
       goto Branchopd;
       for (int curi, pos ; curi >= 0; --curi) {
          int out = blk->ins.p[curi], reghint;
@@ -617,9 +618,9 @@ buildintervals(RegAlloc *ra) {
             regset rclob = allregset &~ (mctarg->rglob | mctarg->rcallee);
             ra->fn->isleaf = 0;
 
-            for (int i = 0; i < 2; ++i) {
-               if (call->abiret[i].ty.bits) {
-                  int reg = call->abiret[i].reg;
+            for (int i = 0; i < MAXABIARGREGS; ++i) {
+               if (call->abiret[i].k) {
+                  int reg = call->abiret[i].r;
                   rsclr(&rclob, reg);
                   defreg(ra, reg, pos);
                }
@@ -655,7 +656,7 @@ buildintervals(RegAlloc *ra) {
             reghint = -1;
             curi = blk->ins.n;
             pos = blk->inumstart + blk->ins.n + 1;
-            nqueue = 2;
+            nqueue = blk->jmp.narg;
          }
          while (nqueue > 0) {
             Ref r = queue[--nqueue];
@@ -1281,7 +1282,8 @@ devirt(RegAlloc *ra, Block *blk) {
       }
    }
    if (blk->jmp.t == Jret) {
-      for (Ref *a = blk->jmp.arg, *aend = a + fn->nabiret; a != aend; ++a) {
+      assert(!blk->jmp.narg || fn->nabiret == blk->jmp.narg);
+      for (Ref *a = blk->jmp.arg, *aend = a + blk->jmp.narg; a != aend; ++a) {
          if (a->t == RTMP && instrtab[a->i].reg)
             *a = mkref(RREG, instrtab[a->i].reg-1);
       }
@@ -1294,6 +1296,7 @@ devirt(RegAlloc *ra, Block *blk) {
        * exist. */
       if (cantco(ra, blk, lastins)) {
          blk->jmp.t = Jtailcall;
+         blk->jmp.narg = 1;
          Ref *callee = &blk->jmp.arg[0];
          *callee = lastins->l;
          if (callee->t == RREG && rstest(mctarg->rcallee, callee->i)) {
@@ -1433,7 +1436,7 @@ fini(RegAlloc *ra) {
                 *   ret/trap
                 */
                assert(p->s1 == blk);
-               p->jmp.t = blk->jmp.t;
+               p->jmp = blk->jmp;
                p->s1 = NULL;
                vpush(&delpreds, p);
             } else if (blk->s1 && blk->s1 != blk) {
@@ -1575,7 +1578,7 @@ checklive(RegAlloc *ra, Function *fn, bool prunephis) {
             ok &= checkliveuse(ra->livephis, defined, ins, ins->oper[i], blk);
          bsset(defined, t);
       }
-      for (int i = 0; i < 2; ++i) {
+      for (int i = 0; i < blk->jmp.narg; ++i) {
          if (blk->jmp.arg[i].bits)
             checkliveuse(ra->livephis, defined, NULL, blk->jmp.arg[i], blk);
       }

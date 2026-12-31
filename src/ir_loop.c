@@ -192,7 +192,9 @@ copyins(Function *fn, Block *dst, Block *src, Ref *instrmap) {
       }
       instrmap[srct] = foldaddinstr(fn, ins);
    }
-   dst->jmp.arg[0] = mapref(instrmap, src->jmp.arg[0]);
+   dst->jmp.narg = src->jmp.narg;
+   for (int i = 0; i < src->jmp.narg; ++i)
+      dst->jmp.arg[i] = mapref(instrmap, src->jmp.arg[i]);
 }
 
 static bool

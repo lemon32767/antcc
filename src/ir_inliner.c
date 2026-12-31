@@ -16,7 +16,8 @@ typedef struct SavedFunc {
    Block *entry;
    int nblk;
    Type fnty, retty;
-   ABIArg *abiarg, abiret[2];
+   ABIArg *abiarg;
+   ABIRet abiret[MAXABIARGREGS];
    ushort nabiarg, nabiret;
    ushort nretpoints;
    int cost;
@@ -77,7 +78,6 @@ maybeinlinee(Function *fn) {
 
    if (fn->inlhint & FNINLNEVER) return 0;
    if (!(fn->inlhint & (FNINLC|FNINLALWAYS)) && ccopt.o < OPT1) return 0;
-   if (fn->nabiret > 1) return 0; /* TODO 2reg scalar return */
    if (ninstrtab - nfreeinstr > MAXINLFNNINS || fn->nblk > MAXINLFNNBLK)
       return 0;
 
@@ -157,7 +157,9 @@ shouldinline(SavedFunc *sv, Block *blk, IRCall *call, int curi) {
    if (sv->nabiarg != call->narg || call->vararg != -1) return 0;
    if (call->narg > 0 && memcmp(sv->abiarg, call->abiarg, sizeof *sv->abiarg * sv->nabiarg) != 0)
       return 0;
-   if (memcmp(sv->abiret, call->abiret, sizeof sv->abiret) != 0)
+   int nabiret = 0;
+   for (; nabiret < countof(call->abiret) && call->abiret[nabiret].k; nabiret++) ;
+   if (nabiret != sv->nabiret || memcmp(sv->abiret, call->abiret, sizeof *sv->abiret * nabiret) != 0)
       return 0;
    if (sv->nblk > MAXINLFNNBLK) return 0;
    if (sv->nretpoints > MAXINLFNRETS) return 0;
@@ -199,13 +201,14 @@ mapref(Ref *instrmap, SavedFunc *sv, Ref r) {
 
 static Block *
 inlcall(Function *fn, Block *blk, int curi, SavedFunc *sv, bool threadretjmp) {
-   int res = blk->ins.p[curi], res2;
-   Instr *ins = &instrtab[res];
+   int res[MAXABIARGREGS] = {blk->ins.p[curi]};
+   Instr *ins = &instrtab[res[0]];
+   enum irclass rcls[MAXABIARGREGS] = {ins->cls};
    IRCall *call = &calltab.p[ins->r.i];
-   Ref retvals[MAXINLFNRETS];
+   Ref retvals[MAXINLFNRETS][MAXABIARGREGS];
    Ref args[MAXINLFNARGS];
    assert(call->narg <= countof(args));
-   assert(sv->nabiret < 2 && sv->nretpoints <= countof(retvals));
+   assert(sv->nabiret <= countof(res) && sv->nretpoints <= countof(retvals));
    for (int n = call->narg, i = curi-1; n > 0; --i) {
       assert(i >= 0);
       Instr *ins = &instrtab[blk->ins.p[i]];
@@ -228,22 +231,34 @@ inlcall(Function *fn, Block *blk, int curi, SavedFunc *sv, bool threadretjmp) {
          }
       }
    }
-   if (call->abiret[1].ty.bits) {
-      assert(curi+1 < blk->ins.n);
-      res2 = blk->ins.p[curi+1];
-      assert(instrtab[res2].op == Ocall2r);
+   for (int i = 1; i < sv->nabiret; ++i) {
+      if (call->abiret[i].k) {
+         assert(curi+i < blk->ins.n);
+         res[i] = blk->ins.p[curi+i];
+         assert(instrtab[res[i]].op == Ocall2r);
+         rcls[i] = instrtab[res[i]].cls;
+      }
    }
    Block *exit = blksplitafter(fn, blk, curi-1);
-   if (!ins->cls || threadretjmp) {
+   if (!*rcls || threadretjmp) {
       *ins = mkinstr0(Onop,0);
+      for (int i = 1; i < sv->nabiret; ++i)
+         instrtab[res[i]] = mkinstr0(Onop,0);
    } else {
       if (sv->nretpoints == 1) {
-         *ins = mkinstr1(Ocopy, ins->cls, NOREF);
+         *ins = mkinstr1(Ocopy, *rcls, NOREF);
+         for (int i = 1; i < sv->nabiret; ++i)
+            instrtab[res[i]] = mkinstr1(Ocopy, rcls[i], NOREF);
       } else {
          /* turn into a phi */
-         *ins = mkinstr1(Ophi, ins->cls, NOREF);
+         *ins = mkinstr1(Ophi, *rcls, NOREF);
          exit->ins.p[0] = newinstr(blk, mkinstr0(Onop,0));
-         vpush(&exit->phi, res);
+         vpush(&exit->phi, res[0]);
+         for (int i = 1; i < sv->nabiret; ++i) {
+            instrtab[res[i]] = mkinstr1(Ophi, rcls[i], NOREF);
+            exit->ins.p[i] = newinstr(blk, mkinstr0(Onop,0));
+            vpush(&exit->phi, res[i]);
+         }
       }
    }
 
@@ -312,11 +327,18 @@ inlcall(Function *fn, Block *blk, int curi, SavedFunc *sv, bool threadretjmp) {
          }
          instrmap[t] = rnew.bits ? rnew : insertinstr(new, new->ins.n, ins);
       }
+      new->jmp.narg = b->jmp.narg;
       if (b->jmp.t == Jret) {
-         Ref retval = b->jmp.arg[0].bits ? mapref(instrmap, sv, b->jmp.arg[0]) : UNDREF;
+         Ref retval[countof(res)];
+         int i;
+         for (i = 0; i < b->jmp.narg; ++i)
+            retval[i] = b->jmp.arg[i].bits ? mapref(instrmap, sv, b->jmp.arg[i]) : UNDREF;
+         for (; i < sv->nabiret; ++i) retval[i] = UNDREF;
+
          if (threadretjmp) {
+            assert(sv->nabiret == 1);
             new->jmp.t = exit->jmp.t;
-            new->jmp.arg[0] = retval;
+            new->jmp.arg[0] = retval[0];
             if (exit->s1) {
                new->s1 = exit->s1;
                addpred(new->s1, new);
@@ -325,19 +347,18 @@ inlcall(Function *fn, Block *blk, int curi, SavedFunc *sv, bool threadretjmp) {
                   addpred(new->s2, new);
                }
             }
-            adduse(new, USERJUMP, retval);
+            adduse(new, USERJUMP, retval[0]);
          } else {
+            new->jmp.narg = 0;
             new->jmp.t = Jb;
             new->s1 = exit;
-            retvals[iret++] = retval;
+            memcpy(retvals[iret++], retval, sizeof *retval * sv->nabiret);
             addpred(exit, new);
          }
       } else {
          new->jmp.t = b->jmp.t;
-         for (int i = 0; i < 2; ++i) {
-            if (!b->jmp.arg[i].bits) break;
+         for (int i = 0; i < b->jmp.narg; ++i)
             adduse(new, USERJUMP, new->jmp.arg[i] = mapref(instrmap, sv, b->jmp.arg[i]));
-         }
       }
       if (b->s1) {
          new->s1 = bmap[b->s1->id];
@@ -365,18 +386,23 @@ inlcall(Function *fn, Block *blk, int curi, SavedFunc *sv, bool threadretjmp) {
    if (!threadretjmp && ins->cls && sv->nretpoints > 0) {
       assert(sv->nretpoints == exit->npred);
       if (sv->nretpoints == 1) {
-         /* fill copy */
-         ins->l = retvals[0];
-         adduse(exit, res, ins->l);
+         /* fill copies */
+         for (int i = 0; i < sv->nabiret; ++i) {
+            Ref it = instrtab[res[i]].l = retvals[0][i];
+            adduse(exit, res[i], it);
+         }
       } else {
-         /* fill phi */
-         Ref *refs = NULL;
-         xbgrow(&refs, sv->nretpoints);
-         memcpy(refs, retvals, sizeof *refs * sv->nretpoints);
-         for (int i = 0; i < sv->nretpoints; ++i)
-            adduse(exit, res, refs[i]);
-         vpush(&phitab, refs);
-         ins->l = mkref(RXXX, phitab.n-1);
+         /* fill phis */
+         for (int i = 0; i < sv->nabiret; ++i) {
+            Ref *refs = NULL;
+            xbgrow(&refs, sv->nretpoints);
+            for (int j = 0; j < sv->nretpoints; ++j) {
+               refs[j] = retvals[j][i];
+               adduse(exit, res[i], refs[j]);
+            }
+            vpush(&phitab, refs);
+            instrtab[res[i]].l = mkref(RXXX, phitab.n-1);
+         }
       }
    }
    bmap[0]->_pred0 = blk;
@@ -395,7 +421,7 @@ canthreadreturn(Block *b, int callt) {
    /* inlining pass makes uselists not fully updated but this single-use check is valid
     * assuming initial FNUSE and recursive inlining adds uses for the inserted instrs. */
    if (instruse[callt] && !instruse[callt]->next
-    && b->jmp.arg[0].bits == mkref(RTMP, callt).bits && !b->jmp.arg[1].bits) {
+    && b->jmp.narg == 1 && b->jmp.arg[0].bits == mkref(RTMP, callt).bits) {
       if (b->s1) {
          /* phis require more complex surgery */
          if (b->s1->phi.n) return 0;
@@ -465,8 +491,9 @@ static Function
 rematerialize(Arena **arena, internstr name, SavedFunc *sv) {
    Function fn = { arena, .name = name, .symflags = sv->symflags, .fnty = sv->fnty,
       .retty = sv->retty, .abiarg = sv->abiarg, .nabiarg = sv->nabiarg,
-      .abiret = {sv->abiret[0], sv->abiret[1]}, .nabiret = sv->nabiret,
+      .nabiret = sv->nabiret,
    };
+   memcpy(fn.abiret, sv->abiret, sizeof *fn.abiret * fn.nabiret);
    irinit(&fn);
    extern int ninstrtab;
    ninstrtab = sv->ninstrtab;

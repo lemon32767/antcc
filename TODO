@@ -28,7 +28,6 @@ stack lifetimes, alloca reuse
 better TCO. disable TCO with returns_twice callees (setjmp)
 need assembler for gnu asm
 mem2reg structs
-inline w/ struct return
 text assembly output? for debug&nice
 opt loop counted unroll, remove empty
 opt regalloc tweak spill costs, better copy coalescing

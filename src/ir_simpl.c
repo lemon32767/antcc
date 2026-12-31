@@ -234,8 +234,13 @@ mergeblks(Function *fn, Block *p, Block *s) {
       }
    }
    /* breaks use for temps used in s */
-   if (s->ins.n || s->jmp.arg[0].t == RTMP || s->jmp.arg[1].t == RTMP)
-      fn->prop &= ~FNUSE;
+   if (s->ins.n) fn->prop &= ~FNUSE;
+   else for (int i = 0; i < s->jmp.narg; ++i) {
+      if (s->jmp.arg[i].t == RTMP) {
+         fn->prop &= ~FNUSE;
+         break;
+      }
+   }
    p->s1 = s->s1;
    p->s2 = s->s2;
    freeblk(fn, s);
@@ -309,6 +314,7 @@ simpl(Function *fn) {
          cleancfg = 1;
          blk->s1 = s, blk->s2 = NULL;
          deluse(blk, USERJUMP, blk->jmp.arg[0]);
+         blk->jmp.narg = 0;
          blk->jmp.arg[0] = NOREF;
          if (blk->s1 && !blk->s2 && blk->s1->npred == 1 && blk->s1->phi.n == 0) {
             mergeblks(fn, blk, blk->s1);
@@ -337,6 +343,7 @@ simpl(Function *fn) {
          if (blk->s1) jmpfind(jmpfinal, &blk->s1);
          if (blk->s2) jmpfind(jmpfinal, &blk->s2);
          if (blk->s1 && blk->s1 == blk->s2) {
+            blk->jmp.narg = 0;
             memset(blk->jmp.arg, 0, sizeof blk->jmp.arg);
             blk->s2 = NULL;
          }

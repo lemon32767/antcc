@@ -1606,6 +1606,7 @@ emitbin(Function *fn, uchar **pcode) {
                }
             }
             blk->jmp.t = Jb;
+            blk->jmp.narg = 0;
             memset(blk->jmp.arg, 0, sizeof blk->jmp.arg);
             blk->s1 = exit;
          } else if (exit) {
@@ -1846,8 +1847,8 @@ x87stackify(Function *fn) {
             while (fpu->n > 0) fkill(fn, blk, &i, fpu, *fpu->top);
             IRCall *call = &calltab.p[ins->r.i];
             /* register the returned ABI fpu stack values */
-            if (call->abiret[1].reg == FP1) *--fpu->top = 1, ++fpu->n;
-            if (call->abiret[0].reg == FP0) *--fpu->top = 0, ++fpu->n;
+            if (call->abiret[1].r == FP1) *--fpu->top = 1, ++fpu->n;
+            if (call->abiret[0].r == FP0) *--fpu->top = 0, ++fpu->n;
             break;
          case Omove:
             dst = src1, src1 = src2, ins->l.t = RREG;
@@ -1950,7 +1951,7 @@ x87stackify(Function *fn) {
       } else if (blk->jmp.t == Jret) {
          /* adjust stack to honor ABI */
          Ref *a = blk->jmp.arg;
-         int nrettop = fn->abiret->reg == FP0 ? fn->nabiret : 0, /* where the stack top must be at ret */
+         int nrettop = fn->abiret->r == FP0 ? fn->nabiret : 0, /* where the stack top must be at ret */
              nhaveret = !!a[0].bits + !!a[1].bits; /* no. fpu values that this block actually returns */
          int r0 = a[0].i-FP0, r1 = r0;
          if (nhaveret > 1) {

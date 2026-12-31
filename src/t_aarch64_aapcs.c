@@ -147,10 +147,8 @@ abiret(int *_ni, IRType typ) {
    }
    int ni = 0, nf = 0, ns = 0;
    d = abiarg(&ni, &nf, &ns, typ);
-   if (d.t == ADREG) { /* in regs */
-      assert(d.nreg <= 2 && "oops");
+   if (d.t == ADREG) /* in regs */
       return d;
-   }
    /* caller-allocated result address in x8 */
    d.t = AIREG, *d.cls = KPTR, d.reg[0] = -1, d.reg[1] = R(8);
    return d;

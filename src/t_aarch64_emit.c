@@ -1245,6 +1245,7 @@ emitbin(Function *fn, uchar **pcode) {
                }
             }
             blk->jmp.t = Jb;
+            blk->jmp.narg = 0;
             memset(blk->jmp.arg, 0, sizeof blk->jmp.arg);
             blk->s1 = exit;
          } else if (exit) {

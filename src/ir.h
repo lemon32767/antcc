@@ -52,15 +52,17 @@ typedef struct ABIArg {
    };
 } ABIArg;
 
+enum { MAXABIARGREGS = 4 };
 typedef struct IRCall {
    IRType ret;
    ushort narg;
    short vararg; /* first variadic arg or -1 */
    ushort argstksiz;
    ABIArg *abiarg;
-   ABIArg abiret[2];
+   struct ABIRet { schar k, r; } abiret[MAXABIARGREGS];
    bool do_rvo;
 } IRCall;
+typedef struct ABIRet ABIRet;
 
 enum refkind {
    RXXX,  /* used for empty ref (zeros), undef, and the special args of call,phi,etc */
@@ -168,7 +170,7 @@ struct Block {
    Block *idom;
    vec_of(ushort) phi;
    vec_of(ushort) ins;
-   struct { uchar t; Ref arg[2]; } jmp;
+   struct { uchar t, narg; Ref arg[MAXABIARGREGS]; } jmp;
 };
 
 typedef struct { s64int v; Block *b; } IRSwitchCase;
@@ -220,7 +222,8 @@ typedef struct Function {
    IRUse *use;
    short *nuse;
    Type fnty, retty;
-   ABIArg *abiarg, abiret[2];
+   ABIArg *abiarg;
+   ABIRet abiret[MAXABIARGREGS];
    uint prop;
    uint nblk;
    int stksiz;
@@ -234,7 +237,6 @@ typedef struct Function {
 
 #define FREQUIRE(_prop) assert((fn->prop & (_prop)) == (_prop) && "preconditions not met")
 
-enum { MAXABIARGREGS = 4 };
 enum abiargdesc {
    ADREG, ADSTACK, /* direct (by-value) */
    AIREG, AISTACK, /* indirect (by-pointer) */

@@ -162,6 +162,7 @@ abiret(int *ni, IRType typ) {
    if (!ret) { /* MEMORY */
       assert(*ni == 0);
       d.t = AIREG;
+      d.cls[0] = KPTR;
       d.reg[0] = RAX; /* on return should contain result location address */
       d.reg[1] = RDI; /* register for caller-owned result location argument */
       ++*ni;

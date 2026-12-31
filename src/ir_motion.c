@@ -196,9 +196,8 @@ gcm(Function *fn) {
             }
          }
       }
-      for (int i = 0; i < countof(b->jmp.arg); ++i) {
+      for (int i = 0; i < b->jmp.narg; ++i) {
          /* branch args are pinned */
-         if (!b->jmp.arg[i].t) break;
          schedearly(fn, &gcm, b->jmp.arg[i]);
       }
    } while ((b = b->lnext) != fn->entry);
@@ -211,10 +210,8 @@ gcm(Function *fn) {
          schedlatei(&gcm, b->phi.p[i]);
       for (int i = 0; i < b->ins.n; ++i)
          schedlatei(&gcm,  b->ins.p[i]);
-      for (int i = 0; i < countof(b->jmp.arg); ++i) {
-         if (!b->jmp.arg[i].t) break;
+      for (int i = 0; i < b->jmp.narg; ++i)
          schedlate(&gcm, b->jmp.arg[i]);
-      }
    } while ((b = b->lnext) != fn->entry);
 
    gcmmove(fn, &gcm);

@@ -4,6 +4,7 @@
 1.000000 2.000000 3.000000 {4.000000,5.000000} -0.000000(80000000h) 99.000000
 : -1.000000
 10.6 111
+-13.5
 */
 
 #include <stdio.h>
@@ -35,6 +36,10 @@ struct f4 {float a[4];};
 float f4sum(struct f4 x) { return x.a[0]+x.a[1]+x.a[2]+x.a[3]; }
 struct d3 {double a[3];};
 double d3sum(struct d3 x) { return x.a[0]+x.a[1]+x.a[2]; }
+struct d3 d3(double x, double y, double z){return (struct d3){{x,y,z}};}
+double d3dot(struct d3 u, struct d3 v) {
+   return u.a[0]*v.a[0] + u.a[1]*v.a[1] + u.a[2]*v.a[2];
+}
 
 int main() {
    struct ll a = f(1,2,(struct l){3},4,5,6, NULL, (struct x){9}, "abcdef");
@@ -43,5 +48,6 @@ int main() {
    printf(": %f\n", h.x[0]);
    printf("%g ", f4sum((struct f4){1.0f,2.1f,3.2f,4.3f}));
    printf("%g\n", d3sum((struct d3){1.0,10.0,100.0}));
+   printf("%g\n", d3dot(d3(1.0,2.0,5.0), d3(-2.0, 0.5, -2.5)));
 }
 

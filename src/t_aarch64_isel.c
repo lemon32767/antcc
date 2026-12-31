@@ -211,13 +211,15 @@ selcall(Function *fn, Instr *ins, Block *blk, int *curi) {
    if (cls) {
       /* duplicate to reuse same TMP ref */
       insertinstr(blk, (*curi)++, *ins);
-      *ins = mkinstr1(Ocopy, cls, mkref(RREG, call->abiret[0].reg));
-      for (int i = 1; i <= 2; ++i) {
+      *ins = mkinstr1(Ocopy, cls, mkref(RREG, call->abiret[0].r));
+      for (int i = 1, ri = 1; ri < MAXABIARGREGS && call->abiret[ri].k; ++i) {
          if (*curi + i >= blk->ins.n) break;
-         if (instrtab[blk->ins.p[*curi + i]].op == Ocall2r) {
+         switch (instrtab[blk->ins.p[*curi + i]].op) {
+         case Ocall: ri = 99; break;
+         case Ocall2r:
             ins = &instrtab[blk->ins.p[*curi += i]];
-            *ins = mkinstr1(Ocopy, ins->cls, mkref(RREG, call->abiret[1].reg));
-            break;
+            *ins = mkinstr1(Ocopy, ins->cls, mkref(RREG, call->abiret[ri++].r));
+            i = 0;
          }
       }
    }
@@ -553,15 +555,17 @@ seljmp(Function *fn, Block *blk) {
       }
    } else if (blk->jmp.t == Jret) {
       if (blk->jmp.arg[0].bits) {
-         Ref r = mkref(RREG, fn->abiret[0].reg);
-         Instr *ins = &instrtab[insertinstr(blk, blk->ins.n, mkinstr2(Omove, fn->abiret[0].ty.cls, r, blk->jmp.arg[0])).i];
+         Ref r = mkref(RREG, fn->abiret[0].r);
+         Instr *ins = &instrtab[insertinstr(blk, blk->ins.n, mkinstr2(Omove, fn->abiret[0].k, r, blk->jmp.arg[0])).i];
          int curi = blk->ins.n-1;
          fixarg(&ins->r, ins, blk, &curi);
          blk->jmp.arg[0] = r;
-         if (blk->jmp.arg[1].bits) {
-            r = mkref(RREG, fn->abiret[1].reg);
-            ins = &instrtab[insertinstr(blk, blk->ins.n, mkinstr2(Omove, fn->abiret[1].ty.cls, r, blk->jmp.arg[1])).i];
-            blk->jmp.arg[1] = r;
+         for (int i = 1; i < fn->nabiret; ++i) {
+            if (blk->jmp.arg[i].bits) {
+               r = mkref(RREG, fn->abiret[i].r);
+               ins = &instrtab[insertinstr(blk, blk->ins.n, mkinstr2(Omove, fn->abiret[i].k, r, blk->jmp.arg[i])).i];
+               blk->jmp.arg[i] = r;
+            }
          }
       }
    }

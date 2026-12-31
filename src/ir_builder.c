@@ -293,19 +293,20 @@ addphi(Function *fn, enum irclass cls, Ref *r) {
    return mkref(RTMP, new);
 }
 
-#define putjump(fn, j, arg0, arg1, T, F) \
-   fn->curblk->jmp.t = j;                \
-   fn->curblk->jmp.arg[0] = arg0;        \
-   fn->curblk->jmp.arg[1] = arg1;        \
-   fn->curblk->s1 = T;                   \
-   fn->curblk->s2 = F;                   \
+#define putjump(fn, j, _narg, arg0, arg1, T, F) \
+   fn->curblk->jmp.t = j;                       \
+   fn->curblk->jmp.narg = (_narg);              \
+   fn->curblk->jmp.arg[0] = arg0;               \
+   fn->curblk->jmp.arg[1] = arg1;               \
+   fn->curblk->s1 = T;                          \
+   fn->curblk->s2 = F;                          \
    fn->curblk = NULL;
 
 void
 putbranch(Function *fn, Block *blk) {
    assert(fn->curblk && blk);
    addpred(blk, fn->curblk);
-   putjump(fn, Jb, NOREF, NOREF, blk, NULL);
+   putjump(fn, Jb, 0, NOREF, NOREF, blk, NULL);
 }
 
 void
@@ -323,7 +324,7 @@ putcondbranch(Function *fn, Ref arg, Block *t, Block *f) {
       adduse(fn->curblk, USERJUMP, arg);
       addpred(t, fn->curblk);
       addpred(f, fn->curblk);
-      putjump(fn, Jb, arg, NOREF, t, f);
+      putjump(fn, Jb, 1, arg, NOREF, t, f);
    }
 }
 
@@ -332,13 +333,13 @@ putreturn(Function *fn, Ref r0, Ref r1) {
    assert(fn->curblk);
    adduse(fn->curblk, USERJUMP, r0);
    adduse(fn->curblk, USERJUMP, r1);
-   putjump(fn, Jret, r0, r1, NULL, NULL);
+   putjump(fn, Jret, !!r0.bits + !!r1.bits, r0, r1, NULL, NULL);
 }
 
 void
 puttrap(Function *fn) {
    assert(fn->curblk);
-   putjump(fn, Jtrap, NOREF, NOREF, NULL, NULL);
+   putjump(fn, Jtrap, 0, NOREF, NOREF, NULL, NULL);
 }
 
 static void
